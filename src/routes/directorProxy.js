@@ -27,7 +27,9 @@ function assertDirectorAccess(req) {
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
   const minRole = mutating ? 'operator' : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
-  const requiredScopes = runtimeRoute
+  const workspaceMissionIndexRoute = req.path === '/missions';
+  const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
+  const requiredScopes = missionReadRoute
     ? (mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
     : (mutating ? ['control.write'] : ['control.read']);
 
@@ -47,6 +49,7 @@ router.all('/*', async (req, res, next) => {
   try {
     assertDirectorAccess(req);
     const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
+    const workspaceMissionIndexRoute = req.path === '/missions';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
@@ -87,7 +90,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime routes require a signed human actor envelope. The
     // Python service token authenticates KCPG as a machine; this HMAC binds
     // the already-authenticated KCPG principal and selected workspace.
-    if (req.path.startsWith('/missions/') && req.path.includes('/orchestration/')) {
+    if (runtimeRoute || workspaceMissionIndexRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({

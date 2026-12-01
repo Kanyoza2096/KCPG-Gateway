@@ -83,7 +83,7 @@ test.before(() => {
           }));
         }
       });
-    } else if (req.url.startsWith('/director/missions/')) {
+    } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mission_id: 'mission-a', workspace_id: req.headers['x-workspace-id'], events: [] }));
@@ -436,6 +436,34 @@ test('Director mission runtime proxy forwards a signed human actor envelope', as
     const cookie = session.headers['set-cookie'][0].split(';')[0];
     const response = await request(port, {
       path: '/director/missions/mission-a/orchestration/timeline?limit=25',
+      headers: { cookie },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.workspace_id, 'workspace-1');
+    assert.ok(directorRuntimeHeaders);
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-role'], 'operator');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.match(directorRuntimeHeaders['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director workspace mission index forwards a signed human actor envelope', async () => {
+  directorRuntimeHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      path: '/director/missions?limit=25&offset=0',
       headers: { cookie },
     });
     assert.equal(response.status, 200);
