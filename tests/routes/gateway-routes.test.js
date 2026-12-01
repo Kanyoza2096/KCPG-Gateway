@@ -83,7 +83,7 @@ test.before(() => {
           }));
         }
       });
-    } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions/')) {
+    } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mission_id: 'mission-a', workspace_id: req.headers['x-workspace-id'], events: [] }));
