@@ -112,21 +112,25 @@ router.all('/*', async (req, res, next) => {
       const timestamp = String(Date.now());
       const actorId = String(req.user?.sub || '');
       const actorRole = String(req.user?.role || 'viewer').toLowerCase();
-      const platformRole = String(req.user?.platformRole || '').toLowerCase();
+      const requestedPlatformRole = String(req.user?.platformRole || '').toLowerCase();
+      // Python accepts only the explicit super_admin platform claim. Preserve
+      // the legacy five-field signature for ordinary workspace/mission actors,
+      // including platform operators, so existing mission authorization is unchanged.
+      const platformRole = requestedPlatformRole === 'super_admin' ? 'super_admin' : '';
       const workspaceId = String(req.workspaceId || '');
       const contextRequestId = String(req.requestId || crypto.randomUUID());
       if (!actorId || !workspaceId || !['viewer', 'operator', 'admin', 'owner'].includes(actorRole)
-        || !['', 'super_admin'].includes(platformRole)
         || (supervisorReconciliationRoute && platformRole !== 'super_admin')) {
         return res.status(403).json({ error: { code: 'DIRECTOR_CONTEXT_INCOMPLETE', message: 'A valid signed human platform operator context is required' } });
       }
-      const canonical = [timestamp, contextRequestId, workspaceId, actorId, actorRole, platformRole].join('|');
+      const canonicalParts = [timestamp, contextRequestId, workspaceId, actorId, actorRole];
+      const canonical = (platformRole ? [...canonicalParts, platformRole] : canonicalParts).join('|');
       headers['X-KCPG-Context-Timestamp'] = timestamp;
       headers['X-KCPG-Context-Request-ID'] = contextRequestId;
       headers['X-KCPG-Context-Workspace-ID'] = workspaceId;
       headers['X-KCPG-Context-Actor-ID'] = actorId;
       headers['X-KCPG-Context-Actor-Role'] = actorRole;
-      headers['X-KCPG-Context-Platform-Role'] = platformRole;
+      if (platformRole) headers['X-KCPG-Context-Platform-Role'] = platformRole;
       headers['X-KCPG-Context-Signature'] = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
       headers['X-Correlation-ID'] = contextRequestId;
     }
