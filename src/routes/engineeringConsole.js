@@ -134,4 +134,21 @@ router.post('/tasks/:taskId/decision', requireAuth, requireRole('operator'), req
     return forward(req, res, next, { method: 'POST', path: `/tasks/${encodeURIComponent(req.params.taskId)}/decision`, body: { decision, expected_revision: expectedRevision, workspace_id: req.workspaceId } });
   });
 
+
+// Build admission is a separate high-risk operation from approving a plan.
+// The gateway accepts no caller-supplied decision or receipt and injects only
+// the authenticated workspace; the backend performs fresh Council + Action
+// Kernel checks and canonical receipt verification.
+router.post('/tasks/:taskId/build/admit', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
+  (req, res, next) => {
+    try {
+      const taskId = safeString(req.params.taskId, { field: 'taskId', max: 256 });
+      return forward(req, res, next, {
+        method: 'POST',
+        path: `/tasks/${encodeURIComponent(taskId)}/build/admit`,
+        body: { workspace_id: req.workspaceId },
+      });
+    } catch (err) { return next(err); }
+  });
+
 module.exports = router;
