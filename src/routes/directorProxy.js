@@ -25,6 +25,13 @@ router.use(requireWorkspace);
 
 function assertDirectorAccess(req) {
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
+  const supervisorReconciliationRoute = req.method === 'POST'
+    && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
+  const isPlatformSuperAdmin = req.user?.principalType === 'human'
+    && req.user?.platformRole === 'super_admin';
+  if (supervisorReconciliationRoute && !isPlatformSuperAdmin) {
+    throw new ForbiddenError('Persistent Director reconciliation requires a human platform Super Admin');
+  }
   const minRole = mutating ? 'operator' : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
   const workspaceMissionIndexRoute = req.path === '/missions';
@@ -33,7 +40,7 @@ function assertDirectorAccess(req) {
     ? (mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
     : (mutating ? ['control.write'] : ['control.read']);
 
-  if (!roleAtLeast(req.user?.role, minRole)) {
+  if (!isPlatformSuperAdmin && !roleAtLeast(req.user?.role, minRole)) {
     throw new ForbiddenError(
       `Director ${mutating ? 'mutation' : 'read'} requires role >= ${minRole}`
     );
@@ -50,6 +57,8 @@ router.all('/*', async (req, res, next) => {
     assertDirectorAccess(req);
     const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
     const workspaceMissionIndexRoute = req.path === '/missions';
+    const supervisorReconciliationRoute = req.method === 'POST'
+      && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
@@ -90,7 +99,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime routes require a signed human actor envelope. The
     // Python service token authenticates KCPG as a machine; this HMAC binds
     // the already-authenticated KCPG principal and selected workspace.
-    if (runtimeRoute || workspaceMissionIndexRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
@@ -103,17 +112,21 @@ router.all('/*', async (req, res, next) => {
       const timestamp = String(Date.now());
       const actorId = String(req.user?.sub || '');
       const actorRole = String(req.user?.role || 'viewer').toLowerCase();
+      const platformRole = String(req.user?.platformRole || '').toLowerCase();
       const workspaceId = String(req.workspaceId || '');
       const contextRequestId = String(req.requestId || crypto.randomUUID());
-      if (!actorId || !workspaceId || !['viewer', 'operator', 'admin', 'owner'].includes(actorRole)) {
-        return res.status(403).json({ error: { code: 'DIRECTOR_CONTEXT_INCOMPLETE', message: 'Authenticated actor and workspace are required' } });
+      if (!actorId || !workspaceId || !['viewer', 'operator', 'admin', 'owner'].includes(actorRole)
+        || !['', 'super_admin'].includes(platformRole)
+        || (supervisorReconciliationRoute && platformRole !== 'super_admin')) {
+        return res.status(403).json({ error: { code: 'DIRECTOR_CONTEXT_INCOMPLETE', message: 'A valid signed human platform operator context is required' } });
       }
-      const canonical = [timestamp, contextRequestId, workspaceId, actorId, actorRole].join('|');
+      const canonical = [timestamp, contextRequestId, workspaceId, actorId, actorRole, platformRole].join('|');
       headers['X-KCPG-Context-Timestamp'] = timestamp;
       headers['X-KCPG-Context-Request-ID'] = contextRequestId;
       headers['X-KCPG-Context-Workspace-ID'] = workspaceId;
       headers['X-KCPG-Context-Actor-ID'] = actorId;
       headers['X-KCPG-Context-Actor-Role'] = actorRole;
+      headers['X-KCPG-Context-Platform-Role'] = platformRole;
       headers['X-KCPG-Context-Signature'] = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
       headers['X-Correlation-ID'] = contextRequestId;
     }
