@@ -177,6 +177,12 @@
       "line": 284
     },
     {
+      "method": "POST",
+      "path": "/api/v1/engineering/console/tasks/{task_id}/build/admit",
+      "source": "routes/kdo_engineering_console.py",
+      "line": 326
+    },
+    {
       "method": "GET",
       "path": "/api/v1/engines",
       "source": "routes/backend_contract_routes.py",
