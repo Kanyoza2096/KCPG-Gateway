@@ -96,16 +96,16 @@ router.all('/*', async (req, res, next) => {
     if (req.user?.role) headers['X-User-Role'] = String(req.user.role);
     if (req.workspaceId) headers['X-Workspace-ID'] = String(req.workspaceId);
 
-    // Mission runtime routes require a signed human actor envelope. The
-    // Python service token authenticates KCPG as a machine; this HMAC binds
-    // the already-authenticated KCPG principal and selected workspace.
+    // Mission runtime and platform supervisor reconciliation routes require a
+    // signed human actor envelope. The Python service token authenticates KCPG
+    // as a machine; this HMAC binds the authenticated actor and platform role.
     if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
           error: {
             code: 'DIRECTOR_CONTEXT_SIGNING_NOT_CONFIGURED',
-            message: 'Signed KCPG actor context is required for Director mission runtime routes',
+            message: 'Signed KCPG actor context is required for this protected Director route',
           },
         });
       }
