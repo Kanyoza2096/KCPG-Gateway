@@ -71,8 +71,11 @@ KCPG exposes explicit authenticated routes for the KDO Engineering Console; it d
 | GET | `/api/v1/engineering/console/tasks/:taskId/events` | viewer + `control.read` |
 | POST | `/api/v1/engineering/console/tasks/:taskId/plan` | operator + `control.write` |
 | POST | `/api/v1/engineering/console/tasks/:taskId/decision` | operator + `control.write` |
+| POST | `/api/v1/engineering/console/tasks/:taskId/build/admit` | operator + `control.write` |
 
 The gateway validates the authenticated workspace before forwarding. It sends a separate HMAC-signed end-user context (`KCPG_CONTEXT_SIGNING_SECRET`) alongside the internal `PYTHON_SERVICE_TOKEN`, allowing the backend to attribute plan reviews to the actual gateway user rather than the shared service identity. Configure the same random secret (at least 32 characters) on KCPG and the Python backend. Never expose either secret to the frontend.
+
+Build admission is separate from plan approval. KCPG forwards only the server-selected workspace and signed actor context; it does not accept caller-supplied Council decisions or execution receipts. The backend requires its own default-off `KDO_ENGINEERING_BUILD_ADMISSION_ENABLED` gate, a fresh Council decision, a high-risk Action Kernel execution and canonical receipt verification. Admission only creates a claimable durable job; it does not start the worker or execute a build.
 
 See `src/contracts/commands.js`.
 

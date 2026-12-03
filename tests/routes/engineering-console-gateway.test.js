@@ -56,10 +56,18 @@ test.before(async () => {
     req.on('data', (chunk) => { raw += chunk.toString(); });
     req.on('end', () => {
       upstreamRequests.push({ method: req.method, url: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : undefined });
-      const response = req.url.startsWith('/api/v1/engineering/console/tasks')
-        ? { task_id: 'task-1', status: 'proposed', revision: 1 }
-        : { provider_configured: true, database_connected: true, dynamic_agent_planning: false };
-      res.writeHead(req.method === 'POST' && req.url.endsWith('/tasks') ? 202 : 200, { 'content-type': 'application/json' });
+      const response = req.url.endsWith('/build/admit')
+        ? {
+          status: 'admitted', task_id: 'task-1', workspace_id: 'workspace-1',
+          job_id: 'kdojob-1', admission_receipt_verified: true, execution_started: false,
+        }
+        : req.url.startsWith('/api/v1/engineering/console/tasks')
+          ? { task_id: 'task-1', status: 'proposed', revision: 1 }
+          : { provider_configured: true, database_connected: true, dynamic_agent_planning: false };
+      res.writeHead(
+        (req.method === 'POST' && (req.url.endsWith('/tasks') || req.url.endsWith('/build/admit'))) ? 202 : 200,
+        { 'content-type': 'application/json' },
+      );
       res.end(JSON.stringify(response));
     });
   }), 10000);
@@ -147,4 +155,37 @@ test('AI plan generation is operator-gated and forwards only the server-selected
   assert.equal(forwarded.url, '/api/v1/engineering/console/tasks/task-1/plan/generate');
   assert.equal(JSON.parse(forwarded.body).workspace_id, 'workspace-1');
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], 'actor-123');
+});
+
+
+test('governed build admission requires operator control.write and forwards only server-selected workspace', async () => {
+  const before = upstreamRequests.length;
+  const denied = await request(gateway.port, {
+    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/build/admit',
+    headers: { authorization: `Bearer ${token('viewer')}` },
+    body: { workspace_id: 'attacker-workspace', decision_id: 'forged-decision', receipt: { verified: true } },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(upstreamRequests.length, before);
+
+  const accepted = await request(gateway.port, {
+    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/build/admit',
+    headers: { authorization: `Bearer ${token()}` },
+    body: {
+      workspace_id: 'attacker-workspace',
+      actor_id: 'attacker',
+      decision_id: 'forged-decision',
+      intent_id: 'forged-intent',
+      execution_id: 'forged-execution',
+      receipt: { verified: true },
+    },
+  });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.body.admission_receipt_verified, true);
+  assert.equal(accepted.body.execution_started, false);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.url, '/api/v1/engineering/console/tasks/task-1/build/admit');
+  assert.deepEqual(forwarded.body, { workspace_id: 'workspace-1' });
+  assert.equal(forwarded.headers['x-kcpg-context-actor-id'], 'actor-123');
+  assert.equal(forwarded.headers['x-kcpg-context-workspace-id'], 'workspace-1');
 });
