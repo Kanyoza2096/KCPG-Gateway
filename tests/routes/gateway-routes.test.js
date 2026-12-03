@@ -51,6 +51,8 @@ function request(port, options = {}) {
 
 let mockBackend;
 let directorRuntimeHeaders = null;
+let supervisorReconciliationHeaders = null;
+let supervisorReconciliationBody = null;
 let knowledgeReviewRuntimeHeaders = null;
 test.before(() => {
   mockBackend = http.createServer((req, res) => {
@@ -66,7 +68,8 @@ test.before(() => {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           const readOnlyPrincipal = ['reader@example.test', 'no-read@example.test'].includes(payload.email);
           const adminPrincipal = ['admin@example.test', 'admin-writer@example.test'].includes(payload.email);
-          const scopes = ['reader@example.test', 'admin@example.test'].includes(payload.email) ? ['control.read'] : payload.email === 'admin-writer@example.test' ? ['control.write', 'control.read'] : payload.email === 'no-read@example.test' ? [] : ['control.write', 'control.read', 'director.read', 'director.write'];
+          const platformSuperAdmin = payload.email === 'superadmin@example.test';
+          const scopes = platformSuperAdmin ? ['control.write', 'control.read', 'director.read', 'director.write'] : ['reader@example.test', 'admin@example.test'].includes(payload.email) ? ['control.read'] : payload.email === 'admin-writer@example.test' ? ['control.write', 'control.read'] : payload.email === 'no-read@example.test' ? [] : ['control.write', 'control.read', 'director.read', 'director.write'];
           res.end(JSON.stringify(req.url === '/api/v1/auth/workspace' ? {
             ok: true,
             principal_id: payload.principal_id,
@@ -77,11 +80,21 @@ test.before(() => {
           } : {
             ok: true,
             sub: 'integration-user',
-            role: adminPrincipal ? 'admin' : readOnlyPrincipal ? 'viewer' : 'operator',
+            role: platformSuperAdmin ? 'owner' : adminPrincipal ? 'admin' : readOnlyPrincipal ? 'viewer' : 'operator',
             workspaceId: payload.workspace_id || 'workspace-1',
+            platformRole: platformSuperAdmin ? 'super_admin' : null,
             scopes
           }));
         }
+      });
+    } else if (req.url.startsWith('/director/supervision/cycles/') && req.url.endsWith('/reconcile')) {
+      supervisorReconciliationHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        supervisorReconciliationBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'failed', provider_replay_performed: false, grants_execution_authority: false }));
       });
     } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
@@ -674,6 +687,87 @@ test('admin lightweight knowledge review apply requires admin control.write and 
     });
     assert.equal(response.status, 200);
     assert.equal(knowledgeReviewRuntimeHeaders['x-kcpg-context-actor-role'], 'admin');
+  } finally {
+    server.close();
+  }
+});
+
+
+test('Persistent Director reconciliation requires platform Super Admin and forwards signed platform context', async () => {
+  supervisorReconciliationHeaders = null;
+  supervisorReconciliationBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'superadmin@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    assert.equal(session.body.platformRole, 'super_admin');
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      expected_version: 2,
+      idempotency_key: 'director-reconcile:cycle-test',
+      evidence_refs: ['render-log:test', 'github-pr:test', 'supabase-migration:test'],
+      reason_code: 'live_test_commit_digest_mismatch',
+    };
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/supervision/cycles/supervisor-cycle:test/reconcile',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.status, 'failed');
+    assert.ok(supervisorReconciliationHeaders);
+    assert.equal(supervisorReconciliationHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(supervisorReconciliationHeaders['x-kcpg-context-platform-role'], 'super_admin');
+    assert.equal(supervisorReconciliationHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(supervisorReconciliationBody, body);
+    const canonical = [
+      supervisorReconciliationHeaders['x-kcpg-context-timestamp'],
+      supervisorReconciliationHeaders['x-kcpg-context-request-id'],
+      supervisorReconciliationHeaders['x-kcpg-context-workspace-id'],
+      supervisorReconciliationHeaders['x-kcpg-context-actor-id'],
+      supervisorReconciliationHeaders['x-kcpg-context-actor-role'],
+      supervisorReconciliationHeaders['x-kcpg-context-platform-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(supervisorReconciliationHeaders['x-kcpg-context-signature'], expectedSignature);
+  } finally {
+    server.close();
+  }
+});
+
+test('Persistent Director reconciliation is rejected for workspace operators', async () => {
+  supervisorReconciliationHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/supervision/cycles/supervisor-cycle:test/reconcile',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: {
+        expected_version: 2,
+        idempotency_key: 'director-reconcile:cycle-test',
+        evidence_refs: ['render-log:test'],
+        reason_code: 'live_test_commit_digest_mismatch',
+      },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(supervisorReconciliationHeaders, null);
   } finally {
     server.close();
   }
