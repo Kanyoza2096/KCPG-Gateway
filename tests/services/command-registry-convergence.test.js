@@ -42,3 +42,11 @@ test('platform Director task verification requires platform-only authority', () 
   assert.equal(command.minRole, 'owner');
   assert.ok(command.scopes.includes('director.write'));
 });
+
+test('AI chat has a bounded upstream timeout for long-running provider responses', () => {
+  const command = COMMANDS['ai.chat'];
+  assert.ok(command);
+  assert.equal(command.pythonPath, '/api/v1/ai/chat');
+  assert.equal(command.upstreamTimeoutMs, 90_000);
+  assert.equal(command.verificationMode, 'http_success');
+});
