@@ -457,7 +457,18 @@ test('Director mission runtime proxy forwards a signed human actor envelope', as
     assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-id'], 'integration-user');
     assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-role'], 'operator');
     assert.equal(directorRuntimeHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
-    assert.match(directorRuntimeHeaders['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-platform-role'], undefined, 'ordinary mission operators retain the legacy workspace-only signed context');
+    const canonical = [
+      directorRuntimeHeaders['x-kcpg-context-timestamp'],
+      directorRuntimeHeaders['x-kcpg-context-request-id'],
+      directorRuntimeHeaders['x-kcpg-context-workspace-id'],
+      directorRuntimeHeaders['x-kcpg-context-actor-id'],
+      directorRuntimeHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-signature'], expectedSignature);
   } finally {
     server.close();
   }
