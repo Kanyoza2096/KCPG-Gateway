@@ -23,6 +23,10 @@
  * rejected it with "Unknown event type: dream.insight". Both are declared,
  * aliased (snake_case for future emitters), and routed to DASHBOARD so the
  * frontend live event feed surfaces dream insights to the operator.
+ *
+ * V1.9 (2026-12-04): register Director cognition shadow telemetry. The
+ * Python bridge emits director_decision_trace and director_cognition_cycle;
+ * canonicalize both snake_case names and route them to the dashboard feed.
  */
 const EVENTS = Object.freeze({
   // KCPG / Control Plane canonical
@@ -119,6 +123,8 @@ const EVENTS = Object.freeze({
   DIRECTOR_BRIEFING_EVENT: 'director.briefing.event',
   BRAND_HEALTH_UPDATED: 'organism.brand.health.updated',
   MEMORY_STORED: 'organism.memory.stored',
+  DIRECTOR_DECISION_TRACE: 'director.decision.trace',
+  DIRECTOR_COGNITION_CYCLE: 'director.cognition.cycle',
 
   // ✅ V1.8 — Dream system events (nightly dream cycle output)
   DREAM_INSIGHT: 'dream.insight',
@@ -174,6 +180,8 @@ const ALIASES_TO_CANONICAL = Object.freeze({
   'director_briefing': EVENTS.DIRECTOR_BRIEFING_EVENT,
   'brand_health_updated': EVENTS.BRAND_HEALTH_UPDATED,
   'memory.stored': EVENTS.MEMORY_STORED,
+  'director_decision_trace': EVENTS.DIRECTOR_DECISION_TRACE,
+  'director_cognition_cycle': EVENTS.DIRECTOR_COGNITION_CYCLE,
 
   // ✅ V1.6 — Workforce snake_case aliases
   'workforce_proposal': EVENTS.WORKFORCE_PROPOSAL,
@@ -285,6 +293,8 @@ const EVENT_NAMESPACE = Object.freeze({
   [EVENTS.DIRECTOR_BRIEFING_EVENT]: NAMESPACES.DASHBOARD,
   [EVENTS.BRAND_HEALTH_UPDATED]: NAMESPACES.DASHBOARD,
   [EVENTS.MEMORY_STORED]: NAMESPACES.SYSTEM,
+  [EVENTS.DIRECTOR_DECISION_TRACE]: NAMESPACES.DASHBOARD,
+  [EVENTS.DIRECTOR_COGNITION_CYCLE]: NAMESPACES.DASHBOARD,
   [EVENTS.PLATFORM_STATE_UPDATED]: NAMESPACES.SYSTEM,
   [EVENTS.DIRECTOR_AUTOMATION_JOB_RECOVERY_REQUESTED]: NAMESPACES.SYSTEM,
 
