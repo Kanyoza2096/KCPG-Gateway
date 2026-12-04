@@ -55,6 +55,9 @@ let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
 let strategicPlanRevisionBody = null;
+let cognitionAuthorityReadHeaders = null;
+let cognitionAuthorityModeHeaders = null;
+let cognitionAuthorityModeBody = null;
 let knowledgeReviewRuntimeHeaders = null;
 test.before(() => {
   mockBackend = http.createServer((req, res) => {
@@ -103,6 +106,32 @@ test.before(() => {
           advisory_only: true,
           execution_started: false,
           tasks_created: false
+        }));
+      });
+    } else if (req.url === '/director/platform/cognition/authority' && req.method === 'GET') {
+      cognitionAuthorityReadHeaders = req.headers;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        configured_mode: 'adaptive',
+        mode_source: 'operator',
+        execution_authority: false,
+        calibration: { readiness: 'insufficient_data', sample_count: 0 },
+        governor: { required_promotion_cycles: 3, promotion_streak: 0 }
+      }));
+    } else if (req.url === '/director/platform/cognition/authority/mode' && req.method === 'POST') {
+      cognitionAuthorityModeHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        cognitionAuthorityModeBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          configured_mode: cognitionAuthorityModeBody.mode,
+          mode_source: 'operator',
+          execution_authority: false,
+          calibration: { readiness: 'insufficient_data', sample_count: 0 },
+          governor: { required_promotion_cycles: 3, promotion_streak: 0 },
+          change: { previous_mode: 'shadow', mode: 'adaptive', execution_authority: false }
         }));
       });
     } else if (req.url.startsWith('/director/supervision/cycles/') && req.url.endsWith('/reconcile')) {
@@ -880,6 +909,120 @@ test('Director strategic plan revision rejects workspace operators before forwar
     });
     assert.equal(response.status, 403);
     assert.equal(strategicPlanRevisionHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+
+test('Director cognition authority read requires and forwards signed platform Super Admin context', async () => {
+  cognitionAuthorityReadHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'superadmin@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      path: '/director/platform/cognition/authority',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.configured_mode, 'adaptive');
+    assert.ok(cognitionAuthorityReadHeaders);
+    assert.equal(cognitionAuthorityReadHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(cognitionAuthorityReadHeaders['x-kcpg-context-platform-role'], 'super_admin');
+    assert.equal(cognitionAuthorityReadHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    const canonical = [
+      cognitionAuthorityReadHeaders['x-kcpg-context-timestamp'],
+      cognitionAuthorityReadHeaders['x-kcpg-context-request-id'],
+      cognitionAuthorityReadHeaders['x-kcpg-context-workspace-id'],
+      cognitionAuthorityReadHeaders['x-kcpg-context-actor-id'],
+      cognitionAuthorityReadHeaders['x-kcpg-context-actor-role'],
+      cognitionAuthorityReadHeaders['x-kcpg-context-platform-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(cognitionAuthorityReadHeaders['x-kcpg-context-signature'], expectedSignature);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director adaptive cognition mode change requires signed platform Super Admin context', async () => {
+  cognitionAuthorityModeHeaders = null;
+  cognitionAuthorityModeBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'superadmin@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      mode: 'adaptive',
+      reason: 'Enable adaptive cognition for development testing while retaining calibration and promotion gates.',
+    };
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/platform/cognition/authority/mode',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.configured_mode, 'adaptive');
+    assert.equal(response.body.execution_authority, false);
+    assert.deepEqual(cognitionAuthorityModeBody, body);
+    assert.ok(cognitionAuthorityModeHeaders);
+    assert.equal(cognitionAuthorityModeHeaders['x-kcpg-context-platform-role'], 'super_admin');
+    const canonical = [
+      cognitionAuthorityModeHeaders['x-kcpg-context-timestamp'],
+      cognitionAuthorityModeHeaders['x-kcpg-context-request-id'],
+      cognitionAuthorityModeHeaders['x-kcpg-context-workspace-id'],
+      cognitionAuthorityModeHeaders['x-kcpg-context-actor-id'],
+      cognitionAuthorityModeHeaders['x-kcpg-context-actor-role'],
+      cognitionAuthorityModeHeaders['x-kcpg-context-platform-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(cognitionAuthorityModeHeaders['x-kcpg-context-signature'], expectedSignature);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director cognition authority mode rejects workspace operators before forwarding', async () => {
+  cognitionAuthorityModeHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/platform/cognition/authority/mode',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: {
+        mode: 'adaptive',
+        reason: 'Workspace operators cannot change platform cognition authority.',
+      },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(cognitionAuthorityModeHeaders, null);
   } finally {
     server.close();
   }
