@@ -78,7 +78,7 @@
       ],
       "workspaceRequired": true,
       "verificationMode": "http_success",
-      "upstreamTimeoutMs": 240000
+      "upstreamTimeoutMs": 90000
     },
     {
       "id": "api_key.generate",
@@ -680,7 +680,7 @@
       "platformWorkspaceContext": true,
       "pythonPath": "/director/strategic-plans",
       "method": "POST",
-      "upstreamTimeoutMs": 90000,
+      "upstreamTimeoutMs": 240000,
       "bodyKeys": [
         "objective_id",
         "source_collaboration_run_id",
