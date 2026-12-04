@@ -58,7 +58,7 @@ describe('command contracts', () => {
     }
     assert.deepEqual(getCommand('director.capability.toggle').bodyKeys, ['capability']);
     assert.deepEqual(getCommand('director.learning.reset').bodyKeys, ['capability']);
-    assert.deepEqual(getCommand('director.strategic_plan.create').bodyKeys, ['objective_id', 'title', 'description', 'success_criteria', 'constraints']);
+    assert.deepEqual(getCommand('director.strategic_plan.create').bodyKeys, ['objective_id', 'source_collaboration_run_id', 'title', 'description', 'success_criteria', 'constraints', 'workspace_id']);
   });
 
   it('registers read-only Director engineering awareness', () => {
