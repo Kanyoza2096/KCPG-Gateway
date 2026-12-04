@@ -820,6 +820,7 @@ test('Director strategic plan revision requires and forwards signed platform Sup
       success_criteria: ['The proposed task lifecycle can be verified.'],
       constraints: ['No task admission or execution occurs during revision.'],
       expected_source_context_fingerprint: 'a'.repeat(64),
+      expected_revision: 0,
       idempotency_key: 'director-plan-revision-test-1',
       reason: 'Restore measurable proposal outcomes and boundaries.',
     };
@@ -872,6 +873,7 @@ test('Director strategic plan revision rejects workspace operators before forwar
       body: {
         success_criteria: ['A verifiable criterion.'],
         expected_source_context_fingerprint: 'a'.repeat(64),
+        expected_revision: 0,
         idempotency_key: 'director-plan-revision-test-2',
         reason: 'A normal workspace operator must not change platform plans.',
       },
