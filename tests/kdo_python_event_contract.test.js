@@ -31,6 +31,20 @@ describe('KDO Python event contract', () => {
     assert.ok(Object.values(EVENTS).includes(type));
   });
 
+  it('registers Director cognition shadow telemetry as dashboard events', () => {
+    const cases = [
+      ['director_decision_trace', EVENTS.DIRECTOR_DECISION_TRACE],
+      ['director_cognition_cycle', EVENTS.DIRECTOR_COGNITION_CYCLE],
+    ];
+
+    for (const [pythonName, expected] of cases) {
+      const type = canonicalEventName(pythonName);
+      assert.equal(type, expected);
+      assert.equal(EVENT_NAMESPACE[type], NAMESPACES.DASHBOARD);
+      assert.ok(Object.values(EVENTS).includes(type));
+    }
+  });
+
   it('registers platform.state.updated as a system event', () => {
     const type = canonicalEventName('platform.state.updated');
     assert.equal(type, EVENTS.PLATFORM_STATE_UPDATED);
