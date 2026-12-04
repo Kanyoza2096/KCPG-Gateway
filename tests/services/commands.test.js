@@ -5,6 +5,16 @@ const assert = require('node:assert/strict');
 const { getCommand, roleAtLeast, COMMANDS } = require('../../src/contracts/commands');
 
 describe('command contracts', () => {
+
+  it('gives Director strategic plan generation enough time for provider fallback', () => {
+    const command = getCommand('director.strategic_plan.create');
+    assert.ok(command);
+    // A live fallback cycle completed in ~186 seconds after the gateway's
+    // previous 90-second deadline had already returned an uncertain result.
+    assert.equal(command.upstreamTimeoutMs, 240_000);
+    assert.equal(command.verificationMode, 'http_success');
+  });
+
   it('does not expose the unsafe global autonomy.pause command', () => {
     assert.equal(getCommand('autonomy.pause'), null);
   });
