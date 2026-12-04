@@ -78,7 +78,7 @@
       ],
       "workspaceRequired": true,
       "verificationMode": "http_success",
-      "upstreamTimeoutMs": 90000
+      "upstreamTimeoutMs": 240000
     },
     {
       "id": "api_key.generate",
