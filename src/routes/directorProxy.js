@@ -27,10 +27,16 @@ function assertDirectorAccess(req) {
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
   const supervisorReconciliationRoute = req.method === 'POST'
     && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
+  const strategicPlanRevisionRoute = req.method === 'PATCH'
+    && /^\/strategic-plans\/[^/]+\/revise$/.test(req.path);
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
-  if (supervisorReconciliationRoute && !isPlatformSuperAdmin) {
-    throw new ForbiddenError('Persistent Director reconciliation requires a human platform Super Admin');
+  if ((supervisorReconciliationRoute || strategicPlanRevisionRoute) && !isPlatformSuperAdmin) {
+    throw new ForbiddenError(
+      strategicPlanRevisionRoute
+        ? 'Director strategic plan revision requires a human platform Super Admin'
+        : 'Persistent Director reconciliation requires a human platform Super Admin'
+    );
   }
   const minRole = mutating ? 'operator' : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
@@ -59,6 +65,8 @@ router.all('/*', async (req, res, next) => {
     const workspaceMissionIndexRoute = req.path === '/missions';
     const supervisorReconciliationRoute = req.method === 'POST'
       && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
+    const strategicPlanRevisionRoute = req.method === 'PATCH'
+      && /^\/strategic-plans\/[^/]+\/revise$/.test(req.path);
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
@@ -99,7 +107,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and platform supervisor reconciliation routes require a
     // signed human actor envelope. The Python service token authenticates KCPG
     // as a machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
@@ -120,7 +128,7 @@ router.all('/*', async (req, res, next) => {
       const workspaceId = String(req.workspaceId || '');
       const contextRequestId = String(req.requestId || crypto.randomUUID());
       if (!actorId || !workspaceId || !['viewer', 'operator', 'admin', 'owner'].includes(actorRole)
-        || (supervisorReconciliationRoute && platformRole !== 'super_admin')) {
+        || ((supervisorReconciliationRoute || strategicPlanRevisionRoute) && platformRole !== 'super_admin')) {
         return res.status(403).json({ error: { code: 'DIRECTOR_CONTEXT_INCOMPLETE', message: 'A valid signed human platform operator context is required' } });
       }
       const canonicalParts = [timestamp, contextRequestId, workspaceId, actorId, actorRole];

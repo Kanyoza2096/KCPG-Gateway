@@ -53,6 +53,8 @@ let mockBackend;
 let directorRuntimeHeaders = null;
 let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
+let strategicPlanRevisionHeaders = null;
+let strategicPlanRevisionBody = null;
 let knowledgeReviewRuntimeHeaders = null;
 test.before(() => {
   mockBackend = http.createServer((req, res) => {
@@ -86,6 +88,22 @@ test.before(() => {
             scopes
           }));
         }
+      });
+    } else if (req.url.startsWith('/director/strategic-plans/') && req.url.endsWith('/revise')) {
+      strategicPlanRevisionHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        strategicPlanRevisionBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          plan_id: 'dplan-test',
+          status: 'proposed',
+          authority: 'none',
+          advisory_only: true,
+          execution_started: false,
+          tasks_created: false
+        }));
       });
     } else if (req.url.startsWith('/director/supervision/cycles/') && req.url.endsWith('/reconcile')) {
       supervisorReconciliationHeaders = req.headers;
@@ -779,6 +797,89 @@ test('Persistent Director reconciliation is rejected for workspace operators', a
     });
     assert.equal(response.status, 403);
     assert.equal(supervisorReconciliationHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+
+test('Director strategic plan revision requires and forwards signed platform Super Admin context', async () => {
+  strategicPlanRevisionHeaders = null;
+  strategicPlanRevisionBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'superadmin@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      success_criteria: ['The proposed task lifecycle can be verified.'],
+      constraints: ['No task admission or execution occurs during revision.'],
+      expected_source_context_fingerprint: 'a'.repeat(64),
+      expected_revision: 0,
+      idempotency_key: 'director-plan-revision-test-1',
+      reason: 'Restore measurable proposal outcomes and boundaries.',
+    };
+    const response = await request(port, {
+      method: 'PATCH',
+      path: '/director/strategic-plans/dplan-test/revise',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.plan_id, 'dplan-test');
+    assert.ok(strategicPlanRevisionHeaders);
+    assert.equal(strategicPlanRevisionHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(strategicPlanRevisionHeaders['x-kcpg-context-platform-role'], 'super_admin');
+    assert.equal(strategicPlanRevisionHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(strategicPlanRevisionBody, body);
+    const canonical = [
+      strategicPlanRevisionHeaders['x-kcpg-context-timestamp'],
+      strategicPlanRevisionHeaders['x-kcpg-context-request-id'],
+      strategicPlanRevisionHeaders['x-kcpg-context-workspace-id'],
+      strategicPlanRevisionHeaders['x-kcpg-context-actor-id'],
+      strategicPlanRevisionHeaders['x-kcpg-context-actor-role'],
+      strategicPlanRevisionHeaders['x-kcpg-context-platform-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(strategicPlanRevisionHeaders['x-kcpg-context-signature'], expectedSignature);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director strategic plan revision rejects workspace operators before forwarding', async () => {
+  strategicPlanRevisionHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'PATCH',
+      path: '/director/strategic-plans/dplan-test/revise',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: {
+        success_criteria: ['A verifiable criterion.'],
+        expected_source_context_fingerprint: 'a'.repeat(64),
+        expected_revision: 0,
+        idempotency_key: 'director-plan-revision-test-2',
+        reason: 'A normal workspace operator must not change platform plans.',
+      },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(strategicPlanRevisionHeaders, null);
   } finally {
     server.close();
   }
