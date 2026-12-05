@@ -84,4 +84,52 @@ router.post('/accounts/:accountId/triage', ...ownerOnly, requireScope('control.w
     });
   });
 
+
+router.get('/cleanup-history', ...ownerOnly, requireScope('control.read'),
+  (req, res, next) => {
+    const query = {};
+    if (typeof req.query.account_id === 'string' && /^[0-9a-f-]{36}$/i.test(req.query.account_id)) {
+      query.account_id = req.query.account_id;
+    }
+    if (typeof req.query.limit === 'string' && /^\\d{1,3}$/.test(req.query.limit)) {
+      query.limit = Math.min(Math.max(Number(req.query.limit), 1), 100);
+    }
+    return forward(req, res, next, { path: '/cleanup-history', query });
+  });
+
+router.post('/accounts/:accountId/cleanup-policy', ...ownerOnly, requireScope('control.write'),
+  (req, res, next) => {
+    const accountId = String(req.params.accountId || '');
+    const enabled = req.query.enabled;
+    if (!/^[0-9a-f-]{36}$/i.test(accountId) || !['true', 'false'].includes(String(enabled))) {
+      const error = new Error('accountId must be a UUID and enabled must be true or false');
+      error.status = 400;
+      error.code = 'BAD_REQUEST';
+      return next(error);
+    }
+    return forward(req, res, next, {
+      method: 'POST',
+      path: '/accounts/' + encodeURIComponent(accountId) + '/cleanup-policy',
+      query: { enabled: String(enabled) },
+      body: {},
+    });
+  });
+
+router.post('/accounts/:accountId/cleanup/:messageId/restore', ...ownerOnly, requireScope('control.write'),
+  (req, res, next) => {
+    const accountId = String(req.params.accountId || '');
+    const messageId = String(req.params.messageId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(accountId) || !/^[A-Za-z0-9_-]{1,256}$/.test(messageId)) {
+      const error = new Error('accountId or messageId is invalid');
+      error.status = 400;
+      error.code = 'BAD_REQUEST';
+      return next(error);
+    }
+    return forward(req, res, next, {
+      method: 'POST',
+      path: '/accounts/' + encodeURIComponent(accountId) + '/cleanup/' + encodeURIComponent(messageId) + '/restore',
+      body: {},
+    });
+  });
+
 module.exports = router;
