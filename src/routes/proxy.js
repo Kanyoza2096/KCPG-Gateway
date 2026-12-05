@@ -64,6 +64,7 @@ const ALLOWED_PREFIXES = [
   '/api/v1/github',
   '/api/v1/pdf',
   '/api/v1/email',
+  '/api/v1/email-triage',
   '/api/v1/payload',
   '/api/v1/scheduler',
   '/api/v1/tasks',
