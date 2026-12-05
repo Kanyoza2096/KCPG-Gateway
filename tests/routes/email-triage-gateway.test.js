@@ -130,6 +130,58 @@ test('manual triage accepts only a UUID account id and forwards a read-only requ
   assert.deepEqual(upstreamRequests.at(-1).body, {});
 });
 
+
+test('cleanup policy accepts only explicit boolean state and forwards owner context', async () => {
+  const denied = await request(gateway.port, {
+    method: 'POST',
+    path: '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/cleanup-policy?enabled=yes',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(denied.status, 400);
+
+  const accepted = await request(gateway.port, {
+    method: 'POST',
+    path: '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/cleanup-policy?enabled=true',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(accepted.status, 200);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.url, '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/cleanup-policy?enabled=true');
+  assert.deepEqual(forwarded.body, {});
+  assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
+});
+
+test('cleanup history is read-only and owner-scoped', async () => {
+  const response = await request(gateway.port, {
+    path: '/api/v1/email-triage/cleanup-history?account_id=11111111-1111-4111-8111-111111111112&limit=10',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(response.status, 200);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.url, '/api/v1/email-triage/cleanup-history?account_id=11111111-1111-4111-8111-111111111112&limit=10');
+  assert.equal(forwarded.method, 'GET');
+  assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
+});
+
+test('restore route validates account and Gmail message identity before forwarding', async () => {
+  const denied = await request(gateway.port, {
+    method: 'POST',
+    path: '/api/v1/email-triage/accounts/not-a-uuid/cleanup/message-1/restore',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(denied.status, 400);
+
+  const accepted = await request(gateway.port, {
+    method: 'POST',
+    path: '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/cleanup/message-123/restore',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(accepted.status, 200);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.url, '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/cleanup/message-123/restore');
+  assert.deepEqual(forwarded.body, {});
+});
+
 test('ordinary human workspace owner is not allowed to access personal Gmail accounts', async () => {
   const before = upstreamRequests.length;
   const response = await request(gateway.port, {
