@@ -201,3 +201,25 @@ test('machine principal cannot impersonate platform super-admin for personal Gma
   assert.equal(response.status, 403);
   assert.equal(upstreamRequests.length, before);
 });
+
+
+test('review message detail route is read-only and validates entry UUID before forwarding', async () => {
+  const denied = await request(gateway.port, {
+    path: '/api/v1/email-triage/entries/not-a-uuid/message',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(denied.status, 400);
+
+  const entryId = '33333333-3333-4333-8333-333333333333';
+  const accepted = await request(gateway.port, {
+    path: '/api/v1/email-triage/entries/' + entryId + '/message',
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(accepted.status, 200);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.method, 'GET');
+  assert.equal(forwarded.url, '/api/v1/email-triage/entries/' + entryId + '/message');
+  assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
+  assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
+  assert.equal(forwarded.body, undefined);
+});

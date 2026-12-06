@@ -68,6 +68,21 @@ router.get('/entries', ...ownerOnly, requireScope('control.read'),
     return forward(req, res, next, { path: '/entries', query });
   });
 
+router.get('/entries/:entryId/message', ...ownerOnly, requireScope('control.read'),
+  (req, res, next) => {
+    const entryId = String(req.params.entryId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(entryId)) {
+      const error = new Error('entryId must be a UUID');
+      error.status = 400;
+      error.code = 'BAD_REQUEST';
+      return next(error);
+    }
+    return forward(req, res, next, {
+      method: 'GET',
+      path: '/entries/' + encodeURIComponent(entryId) + '/message',
+    });
+  });
+
 router.post('/accounts/:accountId/triage', ...ownerOnly, requireScope('control.write'),
   (req, res, next) => {
     const accountId = String(req.params.accountId || '');
