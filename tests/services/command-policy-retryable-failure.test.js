@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { isConfirmedNoSideEffects } = require('../../src/services/commandPolicy');
+const { isConfirmedNoSideEffects, safeUpstreamFailureCode } = require('../../src/services/commandPolicy');
 
 describe('retry-safe upstream failure reconciliation', () => {
   it('recognizes an explicit retryable 503 with no side effects', () => {
@@ -38,5 +38,30 @@ describe('retry-safe upstream failure reconciliation', () => {
         data: { detail: { retryable: true, side_effects: true } },
       },
     }), false);
+  });
+});
+
+
+describe('safe upstream failure diagnostics', () => {
+  it('preserves a bounded machine-readable detail code', () => {
+    assert.equal(
+      safeUpstreamFailureCode({ detail: 'plan_step_count_invalid' }),
+      'plan_step_count_invalid',
+    );
+    assert.equal(
+      safeUpstreamFailureCode({ detail: { code: 'STRATEGIC_PLANNER_UNAVAILABLE', message: 'provider timeout' } }),
+      'STRATEGIC_PLANNER_UNAVAILABLE',
+    );
+  });
+
+  it('does not persist arbitrary upstream response text', () => {
+    assert.equal(
+      safeUpstreamFailureCode({ detail: 'Provider error: sensitive response content' }),
+      null,
+    );
+    assert.equal(
+      safeUpstreamFailureCode({ detail: { message: 'sensitive response content' } }),
+      null,
+    );
   });
 });
