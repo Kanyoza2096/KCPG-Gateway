@@ -211,9 +211,15 @@ async function executeCommand({ commandId, body = {}, user, requestId, tracepare
   }
 
   if (!acknowledged) {
-    const failed = await commandTransactions.transition(current, 'failed', {
-      failure: { code: 'UPSTREAM_REJECTED', status: result.status },
-    });
+    const upstreamCode = safeUpstreamFailureCode(result.data);
+    const failure = { code: 'UPSTREAM_REJECTED', status: result.status };
+    if (upstreamCode) {
+      // Persist only a bounded machine-readable error code, never the full
+      // upstream response body or model-generated content.
+      failure.upstreamCode = upstreamCode;
+      failure.message = upstreamCode;
+    }
+    const failed = await commandTransactions.transition(current, 'failed', { failure });
     return { command: commandId, ok: false, status: result.status || 502, data: result.data, transaction: failed };
   }
 
@@ -248,6 +254,18 @@ function isConfirmedNoSideEffects(err) {
     && detail.side_effects === false;
 }
 
+function safeUpstreamFailureCode(data) {
+  const detail = data && typeof data === 'object' ? data.detail : null;
+  const candidate = typeof detail === 'string'
+    ? detail.trim()
+    : detail && typeof detail === 'object' && typeof detail.code === 'string'
+      ? detail.code.trim()
+      : '';
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}$/.test(candidate)
+    ? candidate
+    : null;
+}
+
 function hasSatisfiedEvidence(tx, cmd) {
   if (!tx || !Array.isArray(tx.verification?.evidence)) return false;
   return tx.verification.evidence.some((e) => e && e.satisfied === true) || tx.phase === 'completed';
@@ -263,4 +281,4 @@ function pickBody(body, keys) {
   if (!body || typeof body !== 'object') return {};
   const out = {}; for (const key of keys) if (body[key] !== undefined) out[key] = body[key]; return out;
 }
-module.exports = { executeCommand, isConfirmedNoSideEffects };
+module.exports = { executeCommand, isConfirmedNoSideEffects, safeUpstreamFailureCode };
