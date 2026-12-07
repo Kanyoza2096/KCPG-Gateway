@@ -116,6 +116,68 @@ test('task intake forwards server-selected workspace and rejects browser workspa
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], 'actor-123');
 });
 
+test('repository binding is operator-gated, revision-bound, and workspace-scoped', async () => {
+  const before = upstreamRequests.length;
+  const denied = await request(gateway.port, {
+    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/repository',
+    headers: { authorization: `Bearer ${token('viewer')}` },
+    body: { repository_full_name: 'owner/repo', base_ref: 'main', expected_revision: 1 },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal(upstreamRequests.length, before);
+
+  const invalid = await request(gateway.port, {
+    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/repository',
+    headers: { authorization: `Bearer ${token()}` },
+    body: { repository_full_name: 'owner/repo', base_ref: 'main', expected_revision: 0 },
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(upstreamRequests.length, before);
+
+  const accepted = await request(gateway.port, {
+    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/repository',
+    headers: { authorization: `Bearer ${token()}` },
+    body: {
+      repository_full_name: 'Kanyoza2096/react-native_calculator',
+      base_ref: 'main',
+      expected_revision: 3,
+      workspace_id: 'attacker-workspace',
+      base_sha: 'forged-sha',
+      tenant_id: 'attacker-tenant',
+    },
+  });
+  assert.equal(accepted.status, 200);
+  const forwarded = upstreamRequests.at(-1);
+  assert.equal(forwarded.method, 'POST');
+  assert.equal(forwarded.url, '/api/v1/engineering/console/tasks/task-1/repository');
+  assert.deepEqual(forwarded.body, {
+    repository_full_name: 'Kanyoza2096/react-native_calculator',
+    base_ref: 'main',
+    expected_revision: 3,
+    workspace_id: 'workspace-1',
+  });
+  assert.equal(forwarded.headers['x-kcpg-context-actor-id'], 'actor-123');
+  assert.equal(forwarded.headers['x-kcpg-context-workspace-id'], 'workspace-1');
+  assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
+});
+
+test('repository binding rejects malformed repository refs and unsafe revision values', async () => {
+  const before = upstreamRequests.length;
+  for (const body of [
+    { repository_full_name: 'https://github.com/owner/repo', expected_revision: 1 },
+    { repository_full_name: 'owner/repo', base_ref: 'bad ref', expected_revision: 1 },
+    { repository_full_name: 'owner/repo', base_ref: 'main', expected_revision: 1.5 },
+  ]) {
+    const response = await request(gateway.port, {
+      method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/repository',
+      headers: { authorization: `Bearer ${token()}` },
+      body,
+    });
+    assert.equal(response.status, 400);
+  }
+  assert.equal(upstreamRequests.length, before);
+});
+
 test('viewer cannot mutate engineering tasks', async () => {
   const before = upstreamRequests.length;
   const response = await request(gateway.port, {
