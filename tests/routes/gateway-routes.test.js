@@ -59,6 +59,8 @@ let cognitionAuthorityReadHeaders = null;
 let cognitionAuthorityModeHeaders = null;
 let cognitionAuthorityModeBody = null;
 let knowledgeReviewRuntimeHeaders = null;
+let engineeringWorkerCredentialHeaders = null;
+let engineeringWorkerCredentialBody = null;
 test.before(() => {
   mockBackend = http.createServer((req, res) => {
     if (req.url === '/api/v1/auth/exchange' || req.url === '/api/v1/auth/workspace') {
@@ -147,6 +149,15 @@ test.before(() => {
       directorRuntimeHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mission_id: 'mission-a', workspace_id: req.headers['x-workspace-id'], events: [] }));
+    } else if (req.url === '/api/v1/keys/engineering-worker' && req.method === 'POST') {
+      engineeringWorkerCredentialHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        engineeringWorkerCredentialBody = JSON.parse(rawBody || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, key_id: 'worker-key-test', credential_purpose: 'engineering_worker' }));
+      });
     } else if (req.url.startsWith('/api/v1/admin/knowledge/lightweight-review')) {
       knowledgeReviewRuntimeHeaders = req.headers;
       res.writeHead(req.headers['x-kcpg-context-actor-role'] === 'admin' ? 200 : 403, { 'Content-Type': 'application/json' });
@@ -1023,6 +1034,69 @@ test('Director cognition authority mode rejects workspace operators before forwa
     });
     assert.equal(response.status, 403);
     assert.equal(cognitionAuthorityModeHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+
+test('Engineering Worker credential issuance forwards signed human workspace authority and blocks lower roles', async () => {
+  engineeringWorkerCredentialHeaders = null;
+  engineeringWorkerCredentialBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const ownerSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'superadmin@example.test', password: 'valid-password' },
+    });
+    assert.equal(ownerSession.status, 200);
+    const ownerCookie = ownerSession.headers['set-cookie'][0].split(';')[0];
+    const payload = { tenant_id: 'workspace-1', expires_in_days: 90 };
+    const issued = await request(port, {
+      method: 'POST',
+      path: '/api/v1/keys/engineering-worker',
+      headers: { origin: 'http://localhost:5173', cookie: ownerCookie, 'X-Workspace-ID': 'workspace-1' },
+      body: payload,
+    });
+    assert.equal(issued.status, 201);
+    assert.ok(engineeringWorkerCredentialHeaders);
+    assert.equal(engineeringWorkerCredentialHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(engineeringWorkerCredentialHeaders['x-kcpg-context-actor-role'], 'owner');
+    assert.equal(engineeringWorkerCredentialHeaders['x-kcpg-context-platform-role'], 'super_admin');
+    assert.equal(engineeringWorkerCredentialHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(engineeringWorkerCredentialBody, { ...payload, workspace_id: 'workspace-1' });
+    const canonical = [
+      engineeringWorkerCredentialHeaders['x-kcpg-context-timestamp'],
+      engineeringWorkerCredentialHeaders['x-kcpg-context-request-id'],
+      engineeringWorkerCredentialHeaders['x-kcpg-context-workspace-id'],
+      engineeringWorkerCredentialHeaders['x-kcpg-context-actor-id'],
+      engineeringWorkerCredentialHeaders['x-kcpg-context-actor-role'],
+      engineeringWorkerCredentialHeaders['x-kcpg-context-platform-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(engineeringWorkerCredentialHeaders['x-kcpg-context-signature'], expectedSignature);
+
+    engineeringWorkerCredentialHeaders = null;
+    const operatorSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(operatorSession.status, 200);
+    const operatorCookie = operatorSession.headers['set-cookie'][0].split(';')[0];
+    const denied = await request(port, {
+      method: 'POST',
+      path: '/api/v1/keys/engineering-worker',
+      headers: { origin: 'http://localhost:5173', cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body: payload,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(engineeringWorkerCredentialHeaders, null, 'lower-privilege request must be rejected before backend forwarding');
   } finally {
     server.close();
   }
