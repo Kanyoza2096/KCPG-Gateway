@@ -131,6 +131,10 @@ router.all('/*', async (req, res, next) => {
     const isAdminKnowledgeReview = req.method === 'POST'
       && (targetPath === '/admin/knowledge/lightweight-review'
         || targetPath === '/admin/knowledge/lightweight-review/apply');
+    // The dedicated worker credential route requires the signed human actor;
+    // an authenticated machine/service context alone must never issue it.
+    const isEngineeringWorkerCredentialMutation = req.method === 'POST'
+      && targetPath === '/keys/engineering-worker';
     const query = { ...req.query };
     delete query.token;
     delete query.secret;
@@ -154,9 +158,10 @@ router.all('/*', async (req, res, next) => {
     const hasHumanPrincipal = req.user?.principalType === 'human';
     const hasActorSubject = Boolean(req.user?.sub);
     const hasSelectedWorkspace = Boolean(workspaceId);
-    const gatewayContext = (isWebsiteIntegrationRoute || isKnowledgeEvidenceReviewMutation || isAdminKnowledgeReview) && hasHumanPrincipal && hasActorSubject && hasSelectedWorkspace ? {
+    const gatewayContext = (isWebsiteIntegrationRoute || isKnowledgeEvidenceReviewMutation || isAdminKnowledgeReview || isEngineeringWorkerCredentialMutation) && hasHumanPrincipal && hasActorSubject && hasSelectedWorkspace ? {
       actorId: req.user.sub,
       actorRole: req.user.role,
+      ...(isEngineeringWorkerCredentialMutation ? { platformRole: req.user?.platformRole || '' } : {}),
       workspaceId,
       requestId: req.requestId,
     } : undefined;
