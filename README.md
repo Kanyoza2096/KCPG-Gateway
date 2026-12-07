@@ -69,6 +69,7 @@ KCPG exposes explicit authenticated routes for the KDO Engineering Console; it d
 | POST | `/api/v1/engineering/console/tasks` | operator + `control.write` |
 | GET | `/api/v1/engineering/console/tasks/:taskId` | viewer + `control.read` |
 | GET | `/api/v1/engineering/console/tasks/:taskId/events` | viewer + `control.read` |
+| POST | `/api/v1/engineering/console/tasks/:taskId/repository` | operator + `control.write` |
 | POST | `/api/v1/engineering/console/tasks/:taskId/plan` | operator + `control.write` |
 | POST | `/api/v1/engineering/console/tasks/:taskId/decision` | operator + `control.write` |
 | POST | `/api/v1/engineering/console/tasks/:taskId/build/admit` | operator + `control.write` |
