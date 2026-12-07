@@ -123,6 +123,36 @@ router.post('/tasks/:taskId/plan', requireAuth, requireRole('operator'), require
     return forward(req, res, next, { method: 'POST', path: `/tasks/${encodeURIComponent(req.params.taskId)}/plan`, body: { steps: steps.map((x) => x.trim()), workspace_id: req.workspaceId } });
   });
 
+// Repository binding pins an immutable base commit in the backend. The gateway
+// forwards only the validated repository/ref and the server-selected workspace;
+// callers cannot supply a workspace, tenant, resolved SHA, or trusted actor.
+router.post('/tasks/:taskId/repository', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
+  (req, res, next) => {
+    try {
+      const taskId = safeString(req.params.taskId, { field: 'taskId', max: 256 });
+      const repositoryFullName = safeString(req.body?.repository_full_name, { field: 'repository_full_name', max: 220 });
+      const baseRef = safeString(req.body?.base_ref, { field: 'base_ref', max: 255, optional: true });
+      const expectedRevision = req.body?.expected_revision;
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+        const error = new Error('expected_revision must be a positive safe integer');
+        error.status = 400;
+        error.code = 'BAD_REQUEST';
+        throw error;
+      }
+      const body = {
+        repository_full_name: repositoryFullName,
+        expected_revision: expectedRevision,
+        workspace_id: req.workspaceId,
+      };
+      if (baseRef) body.base_ref = baseRef;
+      return forward(req, res, next, {
+        method: 'POST',
+        path: `/tasks/${encodeURIComponent(taskId)}/repository`,
+        body,
+      });
+    } catch (err) { return next(err); }
+  });
+
 router.post('/tasks/:taskId/decision', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
   (req, res, next) => {
     const decision = req.body?.decision;
