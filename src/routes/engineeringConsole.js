@@ -59,7 +59,13 @@ async function forward(req, res, next, { method, path, body, query } = {}) {
       requestId: req.requestId,
       traceparent: req.trace?.traceparent,
       user: { ...req.user, __requestWorkspaceId: req.workspaceId },
-      gatewayContext: { actorId: req.user?.sub, actorRole: req.user?.role, workspaceId: req.workspaceId, requestId: req.requestId },
+      gatewayContext: {
+        actorId: req.user?.sub,
+        actorRole: req.user?.role,
+        platformRole: req.user?.platformRole,
+        workspaceId: req.workspaceId,
+        requestId: req.requestId,
+      },
     });
     res.setHeader('Cache-Control', 'no-store');
     res.status(result.status).json(result.data ?? null);
@@ -107,6 +113,30 @@ router.get('/tasks/:taskId/events', requireAuth, requireRole('viewer'), requireS
       const afterSequence = boundedInteger(req.query.after_sequence, 0, 0, Number.MAX_SAFE_INTEGER, 'after_sequence');
       const limit = boundedInteger(req.query.limit, 200, 1, 500, 'limit');
       return forward(req, res, next, { path: `/tasks/${encodeURIComponent(req.params.taskId)}/events`, query: { after_sequence: afterSequence, limit } });
+    } catch (err) { return next(err); }
+  });
+
+// Repository binding mutates an existing engineering task. The gateway accepts
+// only the binding fields and the server-selected workspace; the backend remains
+// authoritative for repository access, revision checks, and binding semantics.
+router.post('/tasks/:taskId/repository', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
+  (req, res, next) => {
+    try {
+      const taskId = safeString(req.params.taskId, { field: 'taskId', max: 256 });
+      const repositoryFullName = safeString(req.body?.repository_full_name, { field: 'repository_full_name', max: 255 });
+      const baseRef = safeString(req.body?.base_ref, { field: 'base_ref', max: 255, optional: true });
+      const expectedRevision = req.body?.expected_revision;
+      if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+        const error = new Error('expected_revision must be a positive integer');
+        error.status = 400; error.code = 'BAD_REQUEST'; throw error;
+      }
+      const body = {
+        repository_full_name: repositoryFullName,
+        expected_revision: expectedRevision,
+        workspace_id: req.workspaceId,
+      };
+      if (baseRef !== undefined) body.base_ref = baseRef;
+      return forward(req, res, next, { method: 'POST', path: `/tasks/${encodeURIComponent(taskId)}/repository`, body });
     } catch (err) { return next(err); }
   });
 
