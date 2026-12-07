@@ -149,7 +149,7 @@ test.before(() => {
       directorRuntimeHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mission_id: 'mission-a', workspace_id: req.headers['x-workspace-id'], events: [] }));
-    } else if (req.url === '/api/v1/keys/engineering-worker' && req.method === 'POST') {
+    } else if (req.url.startsWith('/api/v1/keys/engineering-worker') && req.method === 'POST') {
       engineeringWorkerCredentialHeaders = req.headers;
       let rawBody = '';
       req.on('data', chunk => rawBody += chunk.toString());
