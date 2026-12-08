@@ -1117,6 +1117,31 @@
       "verificationMode": "http_success"
     },
     {
+      "id": "posts.schedule",
+      "description": "Queue a durable one-off scheduled post for a workspace brand through the governed command path",
+      "risk": "low",
+      "minRole": "operator",
+      "scopes": [
+        "control.write",
+        "posts.write"
+      ],
+      "pythonPath": "/api/v1/posts",
+      "method": "POST",
+      "bodyKeys": [
+        "caption",
+        "topic",
+        "brand_id",
+        "workspace_id",
+        "scheduled_for"
+      ],
+      "bodyDefaults": {
+        "state": "publish",
+        "risk_level": "low"
+      },
+      "workspaceRequired": true,
+      "verificationMode": "http_success"
+    },
+    {
       "id": "publish.dry_run",
       "description": "Run an end-to-end publish probe without a live social post",
       "risk": "medium",
