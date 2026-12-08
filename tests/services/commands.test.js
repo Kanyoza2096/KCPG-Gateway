@@ -195,4 +195,27 @@ describe('command contracts', () => {
     assert.deepEqual(answer.scopes, ['control.write', 'director.write']);
   });
 
+  it('registers governed one-off scheduled post creation', () => {
+    const c = getCommand('posts.schedule');
+    assert.ok(c);
+    assert.equal(c.pythonPath, '/api/v1/posts');
+    assert.equal(c.method, 'POST');
+    assert.equal(c.risk, 'low');
+    assert.equal(c.minRole, 'operator');
+    assert.equal(c.workspaceRequired, true);
+    assert.equal(c.verificationMode, 'http_success');
+    assert.deepEqual(c.scopes, ['control.write', 'posts.write']);
+    assert.ok(c.bodyKeys.includes('brand_id'));
+    assert.ok(c.bodyKeys.includes('workspace_id'));
+    assert.ok(c.bodyKeys.includes('scheduled_for'));
+    assert.equal(c.bodyDefaults.state, 'publish');
+    assert.equal(c.bodyDefaults.risk_level, 'low');
+  });
+
+  it('does not expose direct PUT /schedule mutation as a governed command', () => {
+    assert.equal(getCommand('schedule.update'), null);
+    assert.equal(getCommand('schedule.create'), null);
+    assert.equal(getCommand('posts.schedule').pythonPath, '/api/v1/posts');
+  });
+
 });
