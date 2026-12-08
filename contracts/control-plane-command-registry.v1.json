@@ -1132,11 +1132,7 @@
         "topic",
         "brand_id",
         "workspace_id",
-        "scheduled_for",
-        "risk_level",
-        "decision_id",
-        "idempotency_key",
-        "state"
+        "scheduled_for"
       ],
       "bodyDefaults": {
         "state": "publish",

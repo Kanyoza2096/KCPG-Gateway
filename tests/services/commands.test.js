@@ -208,6 +208,10 @@ describe('command contracts', () => {
     assert.ok(c.bodyKeys.includes('brand_id'));
     assert.ok(c.bodyKeys.includes('workspace_id'));
     assert.ok(c.bodyKeys.includes('scheduled_for'));
+    assert.equal(c.bodyKeys.includes('state'), false);
+    assert.equal(c.bodyKeys.includes('risk_level'), false);
+    assert.equal(c.bodyKeys.includes('decision_id'), false);
+    assert.equal(c.bodyKeys.includes('idempotency_key'), false);
     assert.equal(c.bodyDefaults.state, 'publish');
     assert.equal(c.bodyDefaults.risk_level, 'low');
   });
