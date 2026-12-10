@@ -5,7 +5,7 @@ const { requireAuth } = require('../middleware/auth');
 const { commandRateLimit } = require('../middleware/rateLimit');
 const { executeCommand } = require('../services/commandPolicy');
 const { COMMANDS } = require('../contracts/commands');
-const { BadRequestError } = require('../utils/errors');
+const { BadRequestError, ForbiddenError } = require('../utils/errors');
 const commandTransactions = require('../services/commandTransaction');
 const config = require('../config');
 
