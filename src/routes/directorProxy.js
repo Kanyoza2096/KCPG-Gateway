@@ -50,11 +50,11 @@ function assertDirectorAccess(req) {
           : 'Persistent Director reconciliation requires a human platform Super Admin'
     );
   }
-  const minRole = mutating ? ((workspaceAdmissionPolicyRoute || workloadAdminMutationRoute) ? 'admin' : 'operator') : 'viewer';
+  const minRole = mutating ? ((workspaceAdmissionPolicyRoute || workloadAdminMutationRoute || workloadNonceRoute) ? 'admin' : 'operator') : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
   const workspaceMissionIndexRoute = req.path === '/missions';
   const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
-  const requiredScopes = (missionReadRoute || workloadNonceRoute)
+  const requiredScopes = missionReadRoute
     ? (mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
     : (mutating ? ['control.write'] : ['control.read']);
 
