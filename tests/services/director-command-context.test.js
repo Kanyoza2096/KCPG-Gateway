@@ -190,6 +190,111 @@ it('rejects machine principals before dispatching Director mission task governan
 });
 
 
+it('forwards DPoP credentials only with a signed human advisory swarm command context', async () => {
+  const originals = {
+    authorizeActuation: authorityGuard.authorizeActuation,
+    find: commandTransactions.find,
+    create: commandTransactions.create,
+    transition: commandTransactions.transition,
+    findByTransactionId: commandTransactions.findByTransactionId,
+    callPython: pythonClient.callPython,
+  };
+  const tx = {
+    transactionId: 'tx-director-swarm-assess',
+    phase: 'executing',
+    verification: {},
+    workspaceId: 'workspace-123',
+  };
+  let dispatched;
+  const workloadAuth = {
+    token: 'signed-workload-token',
+    proof: 'signed-dpop-proof',
+    htu: 'https://gateway.example/api/v1/commands/director.mission.runtime.swarm.assess',
+  };
+  try {
+    authorityGuard.authorizeActuation = async () => ({ allowed: true, autonomyLevel: 'L1', lease: null });
+    commandTransactions.find = async () => null;
+    commandTransactions.create = async () => ({ created: true, transaction: tx });
+    commandTransactions.transition = async (_current, phase, patch = {}) => {
+      Object.assign(tx, patch, { phase });
+      return tx;
+    };
+    commandTransactions.findByTransactionId = async () => tx;
+    pythonClient.callPython = async (args) => {
+      dispatched = args;
+      return { status: 200, data: { accepted: true, spawned_agents: [] }, headers: {} };
+    };
+
+    const result = await executeCommand({
+      commandId: 'director.mission.runtime.swarm.assess',
+      body: {
+        mission_id: 'mission-123',
+        task_ids: ['task-123'],
+        idempotency_prefix: 'swarm-assess-123',
+        correlation_id: 'correlation-123',
+      },
+      user: {
+        sub: 'human-operator-123',
+        role: 'operator',
+        scopes: ['control.write', 'director.write'],
+        workspaceId: 'workspace-123',
+        workspaceIds: ['workspace-123'],
+        principalType: 'human',
+      },
+      requestId: 'request-swarm-123',
+      idempotencyKey: 'command-swarm-idempotency-123',
+      workloadAuth,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(dispatched.path, '/director/missions/mission-123/orchestration/swarm/assess');
+    assert.deepEqual(dispatched.workloadAuth, workloadAuth);
+    assert.equal(dispatched.gatewayContext.workloadHtu, workloadAuth.htu);
+    assert.equal(dispatched.gatewayContext.actorId, 'human-operator-123');
+  } finally {
+    authorityGuard.authorizeActuation = originals.authorizeActuation;
+    commandTransactions.find = originals.find;
+    commandTransactions.create = originals.create;
+    commandTransactions.transition = originals.transition;
+    commandTransactions.findByTransactionId = originals.findByTransactionId;
+    pythonClient.callPython = originals.callPython;
+  }
+});
+
+it('rejects workload credentials for non-swarm commands before dispatch', async () => {
+  let dispatched = false;
+  const original = pythonClient.callPython;
+  try {
+    pythonClient.callPython = async () => {
+      dispatched = true;
+      return { status: 200, data: {}, headers: {} };
+    };
+    await assert.rejects(executeCommand({
+      commandId: 'director.mission.runtime.task.assign',
+      body: {
+        mission_id: 'mission-123', task_id: 'task-123',
+        engine_id: 'content_intelligence', capability: 'research.analyze',
+        idempotency_key: 'assign-123', correlation_id: 'correlation-123',
+      },
+      user: {
+        sub: 'human-operator-123', role: 'operator',
+        scopes: ['control.write', 'director.write'],
+        workspaceId: 'workspace-123', workspaceIds: ['workspace-123'],
+        principalType: 'human',
+      },
+      requestId: 'request-workload-denied',
+      idempotencyKey: 'workload-denied-123',
+      workloadAuth: {
+        token: 'token', proof: 'proof',
+        htu: 'https://gateway.example/api/v1/commands/director.mission.runtime.task.assign',
+      },
+    }), /Workload credentials are not permitted/);
+    assert.equal(dispatched, false);
+  } finally {
+    pythonClient.callPython = original;
+  }
+});
+
 it('creates strategic plans only for platform super-admins while preserving the source workspace context', async () => {
   const originals = {
     authorizeActuation: authorityGuard.authorizeActuation,

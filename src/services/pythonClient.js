@@ -29,7 +29,7 @@ const client = axios.create({
 /**
  * Call Python autonomous core.
  */
-async function callPython({ method = 'GET', path, body, query, requestId, user, timeout, traceparent, commandId, gatewayContext }) {
+async function callPython({ method = 'GET', path, body, query, requestId, user, timeout, traceparent, commandId, gatewayContext, workloadAuth }) {
   const headers = {};
   if (requestId) {
     headers['X-Request-Id'] = requestId;
@@ -61,7 +61,10 @@ async function callPython({ method = 'GET', path, body, query, requestId, user, 
       err.code = 'KCPG_CONTEXT_INCOMPLETE';
       throw err;
     }
-    const canonical = [timestamp, contextRequestId, workspaceId, actorId, actorRole, platformRole].join('|');
+    const workloadHtu = String(gatewayContext.workloadHtu || '');
+    const canonicalParts = [timestamp, contextRequestId, workspaceId, actorId, actorRole, platformRole];
+    if (workloadHtu) canonicalParts.push(workloadHtu);
+    const canonical = canonicalParts.join('|');
     headers['X-KCPG-Context-Timestamp'] = timestamp;
     headers['X-KCPG-Context-Request-ID'] = contextRequestId;
     headers['X-KCPG-Context-Workspace-ID'] = workspaceId;
@@ -69,8 +72,14 @@ async function callPython({ method = 'GET', path, body, query, requestId, user, 
     headers['X-KCPG-Context-Actor-Role'] = actorRole;
     headers['X-KCPG-Context-Platform-Role'] = platformRole;
     headers['X-KCPG-Context-Signature'] = crypto.createHmac('sha256', secret).update(canonical).digest('hex');
+    if (workloadHtu) headers['X-KCPG-Context-Workload-HTU'] = workloadHtu;
   }
-  
+
+  if (workloadAuth) {
+    headers['X-Director-Workload-Token'] = String(workloadAuth.token);
+    headers['X-Director-Workload-Proof'] = String(workloadAuth.proof);
+  }
+
   if (user?.sub) headers['X-User-Id'] = String(user.sub);
   if (user?.role) headers['X-User-Role'] = String(user.role);
 

@@ -173,6 +173,30 @@ describe('command contracts', () => {
     assert.deepEqual(reconcile.bodyKeys, ['mission_id', 'task_id', 'correlation_id']);
   });
 
+  it('registers governed advisory swarm assessment and worker-wave commands', () => {
+    const assess = getCommand('director.mission.runtime.swarm.assess');
+    assert.ok(assess);
+    assert.equal(assess.pythonPath, '/director/missions/{mission_id}/orchestration/swarm/assess');
+    assert.equal(assess.method, 'POST');
+    assert.equal(assess.minRole, 'operator');
+    assert.equal(assess.risk, 'medium');
+    assert.equal(assess.workspaceRequired, true);
+    assert.equal(assess.upstreamTimeoutMs, 120000);
+    assert.deepEqual(assess.scopes, ['control.write', 'director.write']);
+    assert.deepEqual(assess.bodyKeys, ['mission_id', 'task_ids', 'idempotency_prefix', 'correlation_id']);
+
+    const wave = getCommand('director.mission.runtime.swarm.worker-wave');
+    assert.ok(wave);
+    assert.equal(wave.pythonPath, '/director/missions/{mission_id}/orchestration/worker-wave');
+    assert.equal(wave.method, 'POST');
+    assert.equal(wave.minRole, 'operator');
+    assert.equal(wave.risk, 'medium');
+    assert.equal(wave.workspaceRequired, true);
+    assert.equal(wave.upstreamTimeoutMs, 150000);
+    assert.deepEqual(wave.scopes, ['control.write', 'director.write']);
+    assert.deepEqual(wave.bodyKeys, ['mission_id', 'agent_ids', 'idempotency_prefix', 'correlation_id', 'timeout_seconds']);
+  });
+
   it('registers bounded Director engine message and response commands', () => {
     const message = getCommand('director.mission.runtime.engine.message');
     assert.ok(message);

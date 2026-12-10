@@ -11,6 +11,7 @@ process.env.IDENTITY_EXCHANGE_ENABLED = 'true';
 process.env.PYTHON_SERVICE_TOKEN = 'test-python-service-token-which-is-long-enough';
 process.env.PYTHON_CORE_BASE_URL = 'http://127.0.0.1:10000';
 process.env.KCPG_CONTEXT_SIGNING_SECRET = 'test-kcpg-context-secret-that-is-long-enough';
+process.env.KCPG_PUBLIC_ORIGIN = 'https://gateway.example';
 
 const { createApp } = require('../../src/app');
 const config = require('../../src/config');
@@ -51,6 +52,7 @@ function request(port, options = {}) {
 
 let mockBackend;
 let directorRuntimeHeaders = null;
+let workloadNonceHeaders = null;
 let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
@@ -156,6 +158,16 @@ test.before(() => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'failed', provider_replay_performed: false, grants_execution_authority: false }));
       });
+    } else if (req.url === '/director/workload/nonce' && req.method === 'POST') {
+      workloadNonceHeaders = req.headers;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        nonce: 'nonce-test',
+        purpose: 'resource',
+        expires_in: 60,
+        workspace_id: req.headers['x-workspace-id'],
+        advisory_only: true
+      }));
     } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
       res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1193,6 +1205,53 @@ test('workspace admission policy write is rejected for an operator before forwar
     });
     assert.equal(response.status, 403);
     assert.equal(workspaceAdmissionPolicyHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+
+
+test('Director workload nonce challenge forwards token with signed human workspace context', async () => {
+  workloadNonceHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const token = 'test-director-workload-token';
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/nonce',
+      headers: {
+        cookie,
+        'X-Workspace-ID': 'workspace-1',
+        'X-Director-Workload-Token': token,
+      },
+      body: {},
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.purpose, 'resource');
+    assert.equal(response.body.advisory_only, true);
+    assert.equal(workloadNonceHeaders['x-director-workload-token'], token);
+    assert.equal(workloadNonceHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadNonceHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    const canonical = [
+      workloadNonceHeaders['x-kcpg-context-timestamp'],
+      workloadNonceHeaders['x-kcpg-context-request-id'],
+      workloadNonceHeaders['x-kcpg-context-workspace-id'],
+      workloadNonceHeaders['x-kcpg-context-actor-id'],
+      workloadNonceHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadNonceHeaders['x-kcpg-context-signature'], expected);
   } finally {
     server.close();
   }

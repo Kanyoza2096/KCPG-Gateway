@@ -35,6 +35,7 @@ function assertDirectorAccess(req) {
     && req.path === '/platform/cognition/authority/mode';
   const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
   const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
+  const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
   if ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && !isPlatformSuperAdmin) {
@@ -50,7 +51,7 @@ function assertDirectorAccess(req) {
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
   const workspaceMissionIndexRoute = req.path === '/missions';
   const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
-  const requiredScopes = missionReadRoute
+  const requiredScopes = (missionReadRoute || workloadNonceRoute)
     ? (mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
     : (mutating ? ['control.write'] : ['control.read']);
 
@@ -81,6 +82,7 @@ router.all('/*', async (req, res, next) => {
       && req.path === '/platform/cognition/authority/mode';
     const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
     const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
+    const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
@@ -117,11 +119,23 @@ router.all('/*', async (req, res, next) => {
     if (req.user?.sub) headers['X-User-Id'] = String(req.user.sub);
     if (req.user?.role) headers['X-User-Role'] = String(req.user.role);
     if (req.workspaceId) headers['X-Workspace-ID'] = String(req.workspaceId);
+    if (workloadNonceRoute) {
+      const workloadToken = String(req.get('X-Director-Workload-Token') || '');
+      if (!workloadToken || workloadToken.length > 16384) {
+        return res.status(401).json({
+          error: {
+            code: 'DIRECTOR_WORKLOAD_TOKEN_REQUIRED',
+            message: 'A valid Director workload token is required for a DPoP nonce challenge',
+          },
+        });
+      }
+      headers['X-Director-Workload-Token'] = workloadToken;
+    }
 
     // Mission runtime and platform supervisor reconciliation routes require a
     // signed human actor envelope. The Python service token authenticates KCPG
     // as a machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadNonceRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
