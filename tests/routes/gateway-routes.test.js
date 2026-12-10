@@ -185,10 +185,10 @@ test.before(() => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({
         nonce: 'nonce-test',
-        purpose: 'resource',
+        purpose: 'issuance',
         expires_in: 60,
-        workspace_id: req.headers['x-workspace-id'],
-        advisory_only: true
+        token_endpoint_uri: 'https://api.example/workload/token',
+        workspace_id: req.headers['x-workspace-id']
       }));
     } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
@@ -1234,7 +1234,7 @@ test('workspace admission policy write is rejected for an operator before forwar
 
 
 
-test('Director workload nonce challenge forwards token with signed human workspace context', async () => {
+test('Director initial workload nonce forwards signed human workspace context without a token', async () => {
   workloadNonceHeaders = null;
   const { server, port } = await listen(createApp());
   try {
@@ -1242,26 +1242,27 @@ test('Director workload nonce challenge forwards token with signed human workspa
       method: 'POST',
       path: '/api/v1/auth/session',
       headers: { origin: 'http://localhost:5173' },
-      body: { email: 'integration@example.test', password: 'valid-password' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
     });
     assert.equal(session.status, 200);
     const cookie = session.headers['set-cookie'][0].split(';')[0];
-    const token = 'test-director-workload-token';
+    const body = {
+      workspace_id: 'workspace-1',
+      agent_id: 'director-workspace-1',
+      public_jwk: { kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43) },
+    };
     const response = await request(port, {
       method: 'POST',
       path: '/director/workload/nonce',
-      headers: {
-        cookie,
-        'X-Workspace-ID': 'workspace-1',
-        'X-Director-Workload-Token': token,
-      },
-      body: {},
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
     });
     assert.equal(response.status, 200);
-    assert.equal(response.body.purpose, 'resource');
-    assert.equal(response.body.advisory_only, true);
-    assert.equal(workloadNonceHeaders['x-director-workload-token'], token);
+    assert.equal(response.body.purpose, 'issuance');
+    assert.equal(response.body.token_endpoint_uri, 'https://api.example/workload/token');
+    assert.equal(workloadNonceHeaders['x-director-workload-token'], undefined);
     assert.equal(workloadNonceHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadNonceHeaders['x-kcpg-context-actor-role'], 'admin');
     assert.equal(workloadNonceHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
     const canonical = [
       workloadNonceHeaders['x-kcpg-context-timestamp'],
