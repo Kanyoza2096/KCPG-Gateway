@@ -34,6 +34,7 @@ function assertDirectorAccess(req) {
   const cognitionAuthorityModeRoute = req.method === 'POST'
     && req.path === '/platform/cognition/authority/mode';
   const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
+  const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
   if ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && !isPlatformSuperAdmin) {
@@ -45,7 +46,7 @@ function assertDirectorAccess(req) {
           : 'Persistent Director reconciliation requires a human platform Super Admin'
     );
   }
-  const minRole = mutating ? 'operator' : 'viewer';
+  const minRole = mutating ? (workspaceAdmissionPolicyRoute ? 'admin' : 'operator') : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
   const workspaceMissionIndexRoute = req.path === '/missions';
   const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
@@ -79,6 +80,7 @@ router.all('/*', async (req, res, next) => {
     const cognitionAuthorityModeRoute = req.method === 'POST'
       && req.path === '/platform/cognition/authority/mode';
     const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
+    const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
@@ -119,7 +121,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and platform supervisor reconciliation routes require a
     // signed human actor envelope. The Python service token authenticates KCPG
     // as a machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
