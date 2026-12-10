@@ -53,6 +53,10 @@ function request(port, options = {}) {
 let mockBackend;
 let directorRuntimeHeaders = null;
 let workloadNonceHeaders = null;
+let workloadIdentityProvisionHeaders = null;
+let workloadIdentityProvisionBody = null;
+let workloadKeyEnrollmentHeaders = null;
+let workloadKeyEnrollmentBody = null;
 let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
@@ -157,6 +161,24 @@ test.before(() => {
         supervisorReconciliationBody = JSON.parse(rawBody || '{}');
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'failed', provider_replay_performed: false, grants_execution_authority: false }));
+      });
+    } else if (req.url === '/director/workload/identities/director' && req.method === 'POST') {
+      workloadIdentityProvisionHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workloadIdentityProvisionBody = JSON.parse(rawBody || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ created: true, workspace_id: req.headers['x-workspace-id'], key_enrolled: false }));
+      });
+    } else if (req.url === '/director/workload/keys' && req.method === 'POST') {
+      workloadKeyEnrollmentHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workloadKeyEnrollmentBody = JSON.parse(rawBody || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ enrolled: true, workspace_id: req.headers['x-workspace-id'] }));
       });
     } else if (req.url === '/director/workload/nonce' && req.method === 'POST') {
       workloadNonceHeaders = req.headers;
@@ -1252,6 +1274,146 @@ test('Director workload nonce challenge forwards token with signed human workspa
       .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
       .update(canonical).digest('hex');
     assert.equal(workloadNonceHeaders['x-kcpg-context-signature'], expected);
+  } finally {
+    server.close();
+  }
+});
+
+
+test('Director workload identity provisioning forwards signed workspace admin context', async () => {
+  workloadIdentityProvisionHeaders = null;
+  workloadIdentityProvisionBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = { reason: 'Provision the bounded Director workload identity.' };
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 201);
+    assert.equal(response.body.created, true);
+    assert.ok(workloadIdentityProvisionHeaders);
+    assert.equal(workloadIdentityProvisionHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadIdentityProvisionHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workloadIdentityProvisionHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workloadIdentityProvisionBody, body);
+    const canonical = [
+      workloadIdentityProvisionHeaders['x-kcpg-context-timestamp'],
+      workloadIdentityProvisionHeaders['x-kcpg-context-request-id'],
+      workloadIdentityProvisionHeaders['x-kcpg-context-workspace-id'],
+      workloadIdentityProvisionHeaders['x-kcpg-context-actor-id'],
+      workloadIdentityProvisionHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadIdentityProvisionHeaders['x-kcpg-context-signature'], expected);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director workload identity provisioning rejects operators before forwarding', async () => {
+  workloadIdentityProvisionHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { reason: 'Operator must not provision Director identity.' },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(workloadIdentityProvisionHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director workload key enrollment forwards signed workspace admin context', async () => {
+  workloadKeyEnrollmentHeaders = null;
+  workloadKeyEnrollmentBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      agent_id: 'director-workspace-1',
+      public_jwk: { kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43) },
+      environment: 'production',
+      reason: 'Enroll the Director public workload key.',
+    };
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/keys',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 201);
+    assert.ok(workloadKeyEnrollmentHeaders);
+    assert.equal(workloadKeyEnrollmentHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workloadKeyEnrollmentHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workloadKeyEnrollmentBody, body);
+    const canonical = [
+      workloadKeyEnrollmentHeaders['x-kcpg-context-timestamp'],
+      workloadKeyEnrollmentHeaders['x-kcpg-context-request-id'],
+      workloadKeyEnrollmentHeaders['x-kcpg-context-workspace-id'],
+      workloadKeyEnrollmentHeaders['x-kcpg-context-actor-id'],
+      workloadKeyEnrollmentHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadKeyEnrollmentHeaders['x-kcpg-context-signature'], expected);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director workload key enrollment rejects operators before forwarding', async () => {
+  workloadKeyEnrollmentHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/keys',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { reason: 'Operator must not enroll a Director key.' },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(workloadKeyEnrollmentHeaders, null);
   } finally {
     server.close();
   }
