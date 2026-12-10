@@ -7,7 +7,7 @@ const logger = require('../utils/logger');
 const commandTransactions = require('./commandTransaction');
 const authorityGuard = require('./authorityGuard');
 
-async function executeCommand({ commandId, body = {}, user, requestId, traceparent, idempotencyKey }) {
+async function executeCommand({ commandId, body = {}, user, requestId, traceparent, idempotencyKey, workloadAuth }) {
   const cmd = getCommand(commandId);
   if (!cmd) throw new NotFoundError(`Unknown command: ${commandId}`);
   if (!user) throw new ForbiddenError('Authentication required');
@@ -16,6 +16,40 @@ async function executeCommand({ commandId, body = {}, user, requestId, tracepare
   // Machine/service principals must not be upgraded to a human actor by the signed Gateway context.
   if (commandId.startsWith('director.mission.runtime.task.') && user.principalType !== 'human') {
     throw new ForbiddenError('Human principal required for Director mission task commands');
+  }
+  if (
+    commandId.startsWith('director.mission.runtime.swarm.')
+    && user.principalType !== 'human'
+  ) {
+    throw new ForbiddenError('Human principal required for Director advisory swarm commands');
+  }
+  const workloadCommandIds = new Set([
+    'director.mission.runtime.swarm.assess',
+    'director.mission.runtime.swarm.worker-wave',
+  ]);
+  if (workloadAuth) {
+    if (!workloadCommandIds.has(commandId) || user.principalType !== 'human') {
+      throw new ForbiddenError('Workload credentials are not permitted for this command principal or command');
+    }
+    if (
+      typeof workloadAuth.token !== 'string' || !workloadAuth.token
+      || typeof workloadAuth.proof !== 'string' || !workloadAuth.proof
+      || typeof workloadAuth.htu !== 'string'
+    ) {
+      throw new BadRequestError('Incomplete Director workload credential envelope');
+    }
+    let workloadTarget;
+    try { workloadTarget = new URL(workloadAuth.htu); } catch {
+      throw new BadRequestError('Invalid Director workload target URI');
+    }
+    if (
+      workloadTarget.protocol !== 'https:'
+      || workloadTarget.username || workloadTarget.password
+      || workloadTarget.search || workloadTarget.hash
+      || workloadTarget.pathname !== `/api/v1/commands/${commandId}`
+    ) {
+      throw new ForbiddenError('Director workload target does not match the governed command');
+    }
   }
   const isPlatformSuperAdmin = user.principalType === 'human' && user.platformRole === 'super_admin';
   if (cmd.platformOnly && !isPlatformSuperAdmin) throw new ForbiddenError('Platform super-admin identity required');
@@ -147,11 +181,13 @@ async function executeCommand({ commandId, body = {}, user, requestId, tracepare
         requestId, traceparent, user: commandUser,
         commandId: tx.transactionId,
         timeout: Number(cmd.upstreamTimeoutMs) || undefined,
+        workloadAuth,
         gatewayContext: commandId.startsWith('director.') && requestWorkspaceId ? {
           actorId: user.sub,
           actorRole: user.role,
           workspaceId: requestWorkspaceId || workspaceId,
           ...(cmd.platformOnly && isPlatformSuperAdmin ? { platformRole: 'super_admin' } : {}),
+          ...(workloadAuth ? { workloadHtu: workloadAuth.htu } : {}),
           requestId: requestId || tx.correlationId,
         } : undefined,
       });
