@@ -7,6 +7,7 @@ const { executeCommand } = require('../services/commandPolicy');
 const { COMMANDS } = require('../contracts/commands');
 const { BadRequestError } = require('../utils/errors');
 const commandTransactions = require('../services/commandTransaction');
+const config = require('../config');
 
 const router = express.Router();
 
@@ -155,6 +156,39 @@ router.post('/:id', requireAuth, commandRateLimit, async (req, res, next) => {
 
     const idempotencyKey = req.get('Idempotency-Key') || `${commandId}:${req.requestId}`;
 
+    const workloadCommandIds = new Set([
+      'director.mission.runtime.swarm.assess',
+      'director.mission.runtime.swarm.worker-wave',
+    ]);
+    const workloadToken = req.get('X-Director-Workload-Token') || '';
+    const workloadProof = req.get('X-Director-Workload-Proof') || '';
+    const hasWorkloadCredential = Boolean(workloadToken || workloadProof);
+    let workloadAuth;
+    if (hasWorkloadCredential) {
+      if (!workloadCommandIds.has(commandId)) {
+        throw new ForbiddenError('Director workload credentials are not accepted by this command');
+      }
+      if (!workloadToken || !workloadProof) {
+        throw new BadRequestError('Both Director workload token and DPoP proof are required');
+      }
+      if (workloadToken.length > 16384 || workloadProof.length > 16384) {
+        throw new BadRequestError('Director workload credential exceeds the size limit');
+      }
+      if (!config.publicOrigin || !config.publicOrigin.startsWith('https://')) {
+        return res.status(503).json({
+          error: {
+            code: 'DIRECTOR_WORKLOAD_PUBLIC_ORIGIN_NOT_CONFIGURED',
+            message: 'A trusted HTTPS public origin is required for workload DPoP validation',
+          },
+        });
+      }
+      workloadAuth = {
+        token: workloadToken,
+        proof: workloadProof,
+        htu: `${config.publicOrigin}${req.originalUrl.split('?')[0]}`,
+      };
+    }
+
     const result = await executeCommand({
       commandId,
       body: req.body || {},
@@ -162,6 +196,7 @@ router.post('/:id', requireAuth, commandRateLimit, async (req, res, next) => {
       requestId: req.requestId,
       traceparent: req.trace?.traceparent,
       idempotencyKey,
+      workloadAuth,
     });
 
     res.setHeader('X-Command-Id', commandId);
