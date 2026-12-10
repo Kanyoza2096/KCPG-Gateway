@@ -139,7 +139,7 @@ module.exports = {
     identityExchangeEnabled: env.IDENTITY_EXCHANGE_ENABLED,
   },
 
-  publicOrigin: (env.KCPG_PUBLIC_ORIGIN || '').trim().replace(/\\/$/, ''),
+  publicOrigin: (env.KCPG_PUBLIC_ORIGIN || '').trim().replace(/\/$/, ''),
 
   redis: {
     url: env.REDIS_URL,
