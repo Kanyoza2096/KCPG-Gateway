@@ -17,6 +17,7 @@ const schema = z.object({
   MASTER_API_TOKEN: z.string().optional(),
   
   KCPG_CONTEXT_SIGNING_SECRET: z.string().optional(),
+  KCPG_PUBLIC_ORIGIN: z.string().default(''),
   IDENTITY_EXCHANGE_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'), // Fail-closed: sessions are unavailable unless canonical exchange is enabled
   PROXY_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'),
   VERSION: z.string().default('0.6.0'),
@@ -137,6 +138,8 @@ module.exports = {
     contextSigningSecret: (env.KCPG_CONTEXT_SIGNING_SECRET || '').trim(),
     identityExchangeEnabled: env.IDENTITY_EXCHANGE_ENABLED,
   },
+
+  publicOrigin: (env.KCPG_PUBLIC_ORIGIN || '').trim().replace(/\\/$/, ''),
 
   redis: {
     url: env.REDIS_URL,
