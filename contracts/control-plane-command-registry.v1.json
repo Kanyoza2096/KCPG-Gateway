@@ -486,6 +486,49 @@
       "verificationMode": "http_success"
     },
     {
+      "id": "director.mission.runtime.swarm.assess",
+      "description": "Assess a workspace mission and register a bounded advisory specialist roster",
+      "risk": "medium",
+      "minRole": "operator",
+      "scopes": [
+        "control.write",
+        "director.write"
+      ],
+      "pythonPath": "/director/missions/{mission_id}/orchestration/swarm/assess",
+      "method": "POST",
+      "bodyKeys": [
+        "mission_id",
+        "task_ids",
+        "idempotency_prefix",
+        "correlation_id"
+      ],
+      "workspaceRequired": true,
+      "verificationMode": "http_success",
+      "upstreamTimeoutMs": 120000
+    },
+    {
+      "id": "director.mission.runtime.swarm.worker-wave",
+      "description": "Run a bounded wave of already registered advisory specialists for an admitted workspace mission",
+      "risk": "medium",
+      "minRole": "operator",
+      "scopes": [
+        "control.write",
+        "director.write"
+      ],
+      "pythonPath": "/director/missions/{mission_id}/orchestration/worker-wave",
+      "method": "POST",
+      "bodyKeys": [
+        "mission_id",
+        "agent_ids",
+        "idempotency_prefix",
+        "correlation_id",
+        "timeout_seconds"
+      ],
+      "workspaceRequired": true,
+      "verificationMode": "http_success",
+      "upstreamTimeoutMs": 150000
+    },
+    {
       "id": "director.mission.runtime.task.assign",
       "description": "Assign a workspace Director mission task to a registered native engine adapter without granting execution approval",
       "risk": "medium",
