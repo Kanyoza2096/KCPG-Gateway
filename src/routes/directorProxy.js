@@ -35,6 +35,9 @@ function assertDirectorAccess(req) {
     && req.path === '/platform/cognition/authority/mode';
   const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
   const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
+  const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
+  const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
+  const workloadAdminMutationRoute = workloadIdentityProvisionRoute || workloadKeyEnrollmentRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
@@ -47,7 +50,7 @@ function assertDirectorAccess(req) {
           : 'Persistent Director reconciliation requires a human platform Super Admin'
     );
   }
-  const minRole = mutating ? (workspaceAdmissionPolicyRoute ? 'admin' : 'operator') : 'viewer';
+  const minRole = mutating ? ((workspaceAdmissionPolicyRoute || workloadAdminMutationRoute) ? 'admin' : 'operator') : 'viewer';
   const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
   const workspaceMissionIndexRoute = req.path === '/missions';
   const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
@@ -82,6 +85,8 @@ router.all('/*', async (req, res, next) => {
       && req.path === '/platform/cognition/authority/mode';
     const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
     const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
+    const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
+    const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
     const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
@@ -135,7 +140,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and platform supervisor reconciliation routes require a
     // signed human actor envelope. The Python service token authenticates KCPG
     // as a machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadNonceRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
