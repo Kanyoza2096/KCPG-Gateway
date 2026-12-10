@@ -138,7 +138,7 @@ router.all('/*', async (req, res, next) => {
     // This read-only registry diagnostic requires the authenticated human
     // workspace identity, not merely the Gateway's machine credential.
     const isRegistryReadDiagnostic = req.method === 'GET'
-      && /^\\/runtime\\/convergence\\/workspace\\/[^/]+\\/registry-read-check$/.test(targetPath);
+      && /^\/runtime\/convergence\/workspace\/[^/]+\/registry-read-check$/.test(targetPath);
     const query = { ...req.query };
     delete query.token;
     delete query.secret;
