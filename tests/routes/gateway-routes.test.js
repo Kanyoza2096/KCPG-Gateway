@@ -55,6 +55,8 @@ let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
 let strategicPlanRevisionBody = null;
+let workspaceAdmissionPolicyHeaders = null;
+let workspaceAdmissionPolicyBody = null;
 let cognitionAuthorityReadHeaders = null;
 let cognitionAuthorityModeHeaders = null;
 let cognitionAuthorityModeBody = null;
@@ -109,6 +111,15 @@ test.before(() => {
           execution_started: false,
           tasks_created: false
         }));
+      });
+    } else if (req.url === '/director/workspace/admission-policy' && req.method === 'PUT') {
+      workspaceAdmissionPolicyHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workspaceAdmissionPolicyBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ saved: true, revision: 1, workspace_id: req.headers['x-workspace-id'] }));
       });
     } else if (req.url === '/director/platform/cognition/authority' && req.method === 'GET') {
       cognitionAuthorityReadHeaders = req.headers;
@@ -1097,6 +1108,91 @@ test('Engineering Worker credential issuance forwards signed human workspace aut
     });
     assert.equal(denied.status, 403);
     assert.equal(engineeringWorkerCredentialHeaders, null, 'lower-privilege request must be rejected before backend forwarding');
+  } finally {
+    server.close();
+  }
+});
+
+
+
+test('workspace admission policy write forwards signed owner/admin identity and revision contract', async () => {
+  workspaceAdmissionPolicyHeaders = null;
+  workspaceAdmissionPolicyBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      policy: {
+        schema_version: 'kdo.director.mission-admission-policy.v1',
+        enabled: true,
+        auto_admit_actions: ['scheduled_content_research'],
+        approval_modes: { scheduled_content_research: 'none', content_publish: 'dual' },
+        max_estimated_tokens: 12000,
+        max_tasks: 5,
+        allowed_specialists: [
+          { engine_id: 'content_intelligence', capability: 'research.analyze' },
+          { engine_id: 'content_drafting', capability: 'content.draft_text' },
+        ],
+      },
+      expected_revision: 0,
+      reason: 'Authorize bounded scheduled research and text drafting for this workspace.',
+    };
+    const response = await request(port, {
+      method: 'PUT',
+      path: '/director/workspace/admission-policy',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.saved, true);
+    assert.ok(workspaceAdmissionPolicyHeaders);
+    assert.equal(workspaceAdmissionPolicyHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workspaceAdmissionPolicyHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workspaceAdmissionPolicyHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workspaceAdmissionPolicyBody, body);
+    const canonical = [
+      workspaceAdmissionPolicyHeaders['x-kcpg-context-timestamp'],
+      workspaceAdmissionPolicyHeaders['x-kcpg-context-request-id'],
+      workspaceAdmissionPolicyHeaders['x-kcpg-context-workspace-id'],
+      workspaceAdmissionPolicyHeaders['x-kcpg-context-actor-id'],
+      workspaceAdmissionPolicyHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workspaceAdmissionPolicyHeaders['x-kcpg-context-signature'], expectedSignature);
+  } finally {
+    server.close();
+  }
+});
+
+test('workspace admission policy write is rejected for an operator before forwarding', async () => {
+  workspaceAdmissionPolicyHeaders = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const response = await request(port, {
+      method: 'PUT',
+      path: '/director/workspace/admission-policy',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { policy: {}, expected_revision: 0, reason: 'Not an admin.' },
+    });
+    assert.equal(response.status, 403);
+    assert.equal(workspaceAdmissionPolicyHeaders, null);
   } finally {
     server.close();
   }
