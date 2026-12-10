@@ -124,19 +124,9 @@ router.all('/*', async (req, res, next) => {
     if (req.user?.sub) headers['X-User-Id'] = String(req.user.sub);
     if (req.user?.role) headers['X-User-Role'] = String(req.user.role);
     if (req.workspaceId) headers['X-Workspace-ID'] = String(req.workspaceId);
-    if (workloadNonceRoute) {
-      const workloadToken = String(req.get('X-Director-Workload-Token') || '');
-      if (!workloadToken || workloadToken.length > 16384) {
-        return res.status(401).json({
-          error: {
-            code: 'DIRECTOR_WORKLOAD_TOKEN_REQUIRED',
-            message: 'A valid Director workload token is required for a DPoP nonce challenge',
-          },
-        });
-      }
-      headers['X-Director-Workload-Token'] = workloadToken;
-    }
-
+    // /workload/nonce is the initial key-possession challenge. It must be
+    // reachable before a workload token exists; the backend binds the nonce
+    // to an already-enrolled key/session and the signed human workspace.
     // Mission runtime and platform supervisor reconciliation routes require a
     // signed human actor envelope. The Python service token authenticates KCPG
     // as a machine; this HMAC binds the authenticated actor and platform role.
