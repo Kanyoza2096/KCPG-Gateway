@@ -37,9 +37,12 @@ function assertDirectorAccess(req) {
   const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
   const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
   const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
+  const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
+    && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
   const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
   const workloadAdminMutationRoute = workloadIdentityProvisionRoute
     || engineeringWorkerIdentityProvisionRoute
+    || engineeringWorkerIdentityActivationRoute
     || workloadKeyEnrollmentRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
@@ -90,6 +93,8 @@ router.all('/*', async (req, res, next) => {
     const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
     const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
     const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
+    const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
+      && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
     const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
     const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
@@ -134,7 +139,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and protected identity/admission routes require a signed
     // human actor envelope. The Python service token authenticates KCPG as a
     // machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || engineeringWorkerIdentityProvisionRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
