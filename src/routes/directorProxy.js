@@ -36,8 +36,11 @@ function assertDirectorAccess(req) {
   const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
   const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
   const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
+  const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
   const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
-  const workloadAdminMutationRoute = workloadIdentityProvisionRoute || workloadKeyEnrollmentRoute;
+  const workloadAdminMutationRoute = workloadIdentityProvisionRoute
+    || engineeringWorkerIdentityProvisionRoute
+    || workloadKeyEnrollmentRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
@@ -86,6 +89,7 @@ router.all('/*', async (req, res, next) => {
     const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
     const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
     const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
+    const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
     const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
     const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
@@ -127,10 +131,10 @@ router.all('/*', async (req, res, next) => {
     // /workload/nonce is the initial key-possession challenge. It must be
     // reachable before a workload token exists; the backend binds the nonce
     // to an already-enrolled key/session and the signed human workspace.
-    // Mission runtime and platform supervisor reconciliation routes require a
-    // signed human actor envelope. The Python service token authenticates KCPG
-    // as a machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
+    // Mission runtime and protected identity/admission routes require a signed
+    // human actor envelope. The Python service token authenticates KCPG as a
+    // machine; this HMAC binds the authenticated actor and platform role.
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || engineeringWorkerIdentityProvisionRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
@@ -178,7 +182,7 @@ router.all('/*', async (req, res, next) => {
 
     // A 401 returned by the Python Director at this boundary means the
     // browser/session authentication already passed KCPG, but the internal
-    // KCPG → Python service credential was rejected.  Do not misreport that
+    // KCPG → Python service credential was rejected. Do not misreport that
     // deployment trust failure as the user's bad credentials.
     if (response.status === 401) {
       logger.error('director_service_auth_failed', {
