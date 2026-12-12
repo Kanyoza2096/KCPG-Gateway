@@ -41,6 +41,7 @@ function assertDirectorAccess(req) {
   const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
     && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
   const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
+  const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
   const workloadAdminMutationRoute = workloadIdentityProvisionRoute
     || workloadSwarmAuthorityRoute
     || engineeringWorkerIdentityProvisionRoute
@@ -48,7 +49,6 @@ function assertDirectorAccess(req) {
     || workloadKeyEnrollmentRoute
     || workloadSessionRenewalRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
-  const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
   if ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && !isPlatformSuperAdmin) {
