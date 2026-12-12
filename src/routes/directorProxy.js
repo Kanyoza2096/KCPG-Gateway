@@ -45,8 +45,10 @@ function assertDirectorAccess(req) {
     || workloadSwarmAuthorityRoute
     || engineeringWorkerIdentityProvisionRoute
     || engineeringWorkerIdentityActivationRoute
-    || workloadKeyEnrollmentRoute;
+    || workloadKeyEnrollmentRoute
+    || workloadSessionRenewalRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
+  const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
     && req.user?.platformRole === 'super_admin';
   if ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && !isPlatformSuperAdmin) {
@@ -142,7 +144,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and protected identity/admission routes require a signed
     // human actor envelope. The Python service token authenticates KCPG as a
     // machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadSwarmAuthorityRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || workloadNonceRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadSwarmAuthorityRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || workloadNonceRoute || workloadSessionRenewalRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
