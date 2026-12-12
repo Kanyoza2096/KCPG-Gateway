@@ -15,6 +15,7 @@ const commandCenter = require('./commandCenter');
 const runtimeDiagnostics = require('./runtimeDiagnostics');
 const engineeringConsole = require('./engineeringConsole');
 const emailTriage = require('./emailTriage');
+const systemTesting = require('./systemTesting');
 
 const router = express.Router();
 
@@ -29,6 +30,7 @@ router.use('/api/v1/command-center', runtimeDiagnostics);
 // Explicit, authenticated engineering-console BFF routes (no generic proxy).
 router.use('/api/v1/engineering/console', engineeringConsole);
 router.use('/api/v1/email-triage', emailTriage);
+router.use('/api/v1/system-testing', systemTesting);
 router.use('/api/v1/commands', commands);
 router.use('/api/v1/internal/events', internalEvents);
 router.use('/api/v1/proxy', proxy);
