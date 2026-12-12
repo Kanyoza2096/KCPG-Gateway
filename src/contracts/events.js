@@ -72,6 +72,7 @@ const EVENTS = Object.freeze({
   // Python core aliases (organism body event buckets)
   PLATFORM_STATE_UPDATED: 'platform.state.updated',
   DIRECTOR_AUTOMATION_JOB_RECOVERY_REQUESTED: 'director.automation_job_recovery.requested',
+  DIRECTOR_SCHEDULED_CONTENT_MISSION_REQUESTED: 'director.scheduled_content_mission.requested',
   HEARTBEAT_BEAT: 'heartbeat.beat',
   SERVICE_HEARTBEAT: 'service_heartbeat',
   PULSE_STAGNANT: 'pulse.stagnant',
@@ -297,6 +298,7 @@ const EVENT_NAMESPACE = Object.freeze({
   [EVENTS.DIRECTOR_COGNITION_CYCLE]: NAMESPACES.DASHBOARD,
   [EVENTS.PLATFORM_STATE_UPDATED]: NAMESPACES.SYSTEM,
   [EVENTS.DIRECTOR_AUTOMATION_JOB_RECOVERY_REQUESTED]: NAMESPACES.SYSTEM,
+  [EVENTS.DIRECTOR_SCHEDULED_CONTENT_MISSION_REQUESTED]: NAMESPACES.WORKFORCE,
 
   // ✅ V1.8 — Dream system namespaces
   // Dream insights are operator-facing; the dashboard surfaces them in the
