@@ -59,6 +59,8 @@ let workloadSwarmAuthorityHeaders = null;
 let workloadSwarmAuthorityBody = null;
 let workloadKeyEnrollmentHeaders = null;
 let workloadKeyEnrollmentBody = null;
+let workloadSessionRenewalHeaders = null;
+let workloadSessionRenewalBody = null;
 let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
@@ -197,6 +199,15 @@ test.before(() => {
         workloadKeyEnrollmentBody = JSON.parse(rawBody || '{}');
         res.writeHead(201, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ enrolled: true, workspace_id: req.headers['x-workspace-id'] }));
+      });
+    } else if (req.url === '/director/workload/sessions/renew' && req.method === 'POST') {
+      workloadSessionRenewalHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workloadSessionRenewalBody = JSON.parse(rawBody || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'active', workspace_id: req.headers['x-workspace-id'], authority_added: false }));
       });
     } else if (req.url === '/director/workload/nonce' && req.method === 'POST') {
       workloadNonceHeaders = req.headers;
@@ -1251,6 +1262,71 @@ test('workspace admission policy write is rejected for an operator before forwar
 });
 
 
+
+
+test('Director workload session renewal forwards signed workspace admin context and rejects operators', async () => {
+  workloadSessionRenewalHeaders = null;
+  workloadSessionRenewalBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const adminSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(adminSession.status, 200);
+    const adminCookie = adminSession.headers['set-cookie'][0].split(';')[0];
+    const body = {
+      agent_id: 'director-workspace-1',
+      public_jwk: { kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43) },
+      reason: 'Renew the existing Director workload session.',
+    };
+    const renewed = await request(port, {
+      method: 'POST',
+      path: '/director/workload/sessions/renew',
+      headers: { cookie: adminCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(renewed.status, 201);
+    assert.equal(renewed.body.authority_added, false);
+    assert.equal(workloadSessionRenewalHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadSessionRenewalHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workloadSessionRenewalHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workloadSessionRenewalBody, body);
+    const canonical = [
+      workloadSessionRenewalHeaders['x-kcpg-context-timestamp'],
+      workloadSessionRenewalHeaders['x-kcpg-context-request-id'],
+      workloadSessionRenewalHeaders['x-kcpg-context-workspace-id'],
+      workloadSessionRenewalHeaders['x-kcpg-context-actor-id'],
+      workloadSessionRenewalHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadSessionRenewalHeaders['x-kcpg-context-signature'], expected);
+
+    workloadSessionRenewalHeaders = null;
+    const operatorSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(operatorSession.status, 200);
+    const operatorCookie = operatorSession.headers['set-cookie'][0].split(';')[0];
+    const denied = await request(port, {
+      method: 'POST',
+      path: '/director/workload/sessions/renew',
+      headers: { cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(workloadSessionRenewalHeaders, null);
+  } finally {
+    server.close();
+  }
+});
 
 test('Director initial workload nonce forwards signed human workspace context without a token', async () => {
   workloadNonceHeaders = null;
