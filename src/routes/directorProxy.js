@@ -41,12 +41,14 @@ function assertDirectorAccess(req) {
   const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
     && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
   const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
+  const runtimeKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/runtime-key/enroll-and-verify';
   const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
   const workloadAdminMutationRoute = workloadIdentityProvisionRoute
     || workloadSwarmAuthorityRoute
     || engineeringWorkerIdentityProvisionRoute
     || engineeringWorkerIdentityActivationRoute
     || workloadKeyEnrollmentRoute
+    || runtimeKeyEnrollmentRoute
     || workloadSessionRenewalRoute;
   const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
   const isPlatformSuperAdmin = req.user?.principalType === 'human'
@@ -101,6 +103,7 @@ router.all('/*', async (req, res, next) => {
     const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
       && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
     const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
+    const runtimeKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/runtime-key/enroll-and-verify';
     const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
     const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
@@ -145,7 +148,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and protected identity/admission routes require a signed
     // human actor envelope. The Python service token authenticates KCPG as a
     // machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadSwarmAuthorityRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || workloadNonceRoute || workloadSessionRenewalRoute) {
+    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadSwarmAuthorityRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || runtimeKeyEnrollmentRoute || workloadNonceRoute || workloadSessionRenewalRoute) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({

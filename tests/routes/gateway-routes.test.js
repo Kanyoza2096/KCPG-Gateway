@@ -59,6 +59,8 @@ let workloadSwarmAuthorityHeaders = null;
 let workloadSwarmAuthorityBody = null;
 let workloadKeyEnrollmentHeaders = null;
 let workloadKeyEnrollmentBody = null;
+let runtimeKeyEnrollmentHeaders = null;
+let runtimeKeyEnrollmentBody = null;
 let workloadSessionRenewalHeaders = null;
 let workloadSessionRenewalBody = null;
 let supervisorReconciliationHeaders = null;
@@ -190,6 +192,15 @@ test.before(() => {
           publishing_authority: false,
           unrestricted_execution_authority: false
         }));
+      });
+    } else if (req.url === '/director/workload/runtime-key/enroll-and-verify' && req.method === 'POST') {
+      runtimeKeyEnrollmentHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        runtimeKeyEnrollmentBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ enrolled: true, dpop_possession_verified: true, vault_signer_verified: true, execution_authority: false, publishing_authority: false }));
       });
     } else if (req.url === '/director/workload/keys' && req.method === 'POST') {
       workloadKeyEnrollmentHeaders = req.headers;
@@ -1578,3 +1589,67 @@ test('Director Swarm authority upgrade forwards signed owner/admin context and r
   }
 });
 
+
+
+test('Director runtime-held key enrollment forwards signed human owner context', async () => {
+  runtimeKeyEnrollmentHeaders = null;
+  runtimeKeyEnrollmentBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const body = { reason: 'Verify the backend-held Director runtime key.' };
+    const response = await request(port, {
+      method: 'POST',
+      path: '/director/workload/runtime-key/enroll-and-verify',
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.dpop_possession_verified, true);
+    assert.equal(response.body.vault_signer_verified, true);
+    assert.equal(response.body.execution_authority, false);
+    assert.equal(response.body.publishing_authority, false);
+    assert.equal(runtimeKeyEnrollmentHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(runtimeKeyEnrollmentHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(runtimeKeyEnrollmentHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(runtimeKeyEnrollmentBody, body);
+    const canonical = [
+      runtimeKeyEnrollmentHeaders['x-kcpg-context-timestamp'],
+      runtimeKeyEnrollmentHeaders['x-kcpg-context-request-id'],
+      runtimeKeyEnrollmentHeaders['x-kcpg-context-workspace-id'],
+      runtimeKeyEnrollmentHeaders['x-kcpg-context-actor-id'],
+      runtimeKeyEnrollmentHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(runtimeKeyEnrollmentHeaders['x-kcpg-context-signature'], expected);
+
+    runtimeKeyEnrollmentHeaders = null;
+    const operatorSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(operatorSession.status, 200);
+    const operatorCookie = operatorSession.headers['set-cookie'][0].split(';')[0];
+    const denied = await request(port, {
+      method: 'POST',
+      path: '/director/workload/runtime-key/enroll-and-verify',
+      headers: { cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(runtimeKeyEnrollmentHeaders, null, 'non-admin must be rejected before backend forwarding');
+  } finally {
+    server.close();
+  }
+});
