@@ -101,6 +101,7 @@ router.all('/*', async (req, res, next) => {
     const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
       && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
     const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
+    const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
     const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
     const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
     if (
