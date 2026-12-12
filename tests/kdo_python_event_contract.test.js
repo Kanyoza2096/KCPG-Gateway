@@ -24,6 +24,13 @@ describe('KDO Python event contract', () => {
     assert.ok(Object.values(EVENTS).includes(type));
   });
 
+  it('registers scheduled Director content mission requests on the workforce stream', () => {
+    const type = canonicalEventName('director.scheduled_content_mission.requested');
+    assert.equal(type, EVENTS.DIRECTOR_SCHEDULED_CONTENT_MISSION_REQUESTED);
+    assert.equal(EVENT_NAMESPACE[type], NAMESPACES.WORKFORCE);
+    assert.ok(Object.values(EVENTS).includes(type));
+  });
+
   it('registers the Director automation job recovery request as a system event', () => {
     const type = canonicalEventName('director.automation_job_recovery.requested');
     assert.equal(type, EVENTS.DIRECTOR_AUTOMATION_JOB_RECOVERY_REQUESTED);
