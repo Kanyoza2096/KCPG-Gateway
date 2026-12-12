@@ -55,6 +55,8 @@ let directorRuntimeHeaders = null;
 let workloadNonceHeaders = null;
 let workloadIdentityProvisionHeaders = null;
 let workloadIdentityProvisionBody = null;
+let workloadSwarmAuthorityHeaders = null;
+let workloadSwarmAuthorityBody = null;
 let workloadKeyEnrollmentHeaders = null;
 let workloadKeyEnrollmentBody = null;
 let supervisorReconciliationHeaders = null;
@@ -170,6 +172,22 @@ test.before(() => {
         workloadIdentityProvisionBody = JSON.parse(rawBody || '{}');
         res.writeHead(201, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ created: true, workspace_id: req.headers['x-workspace-id'], key_enrolled: false }));
+      });
+    } else if (req.url === '/director/workload/identities/director/swarm-authority' && req.method === 'POST') {
+      workloadSwarmAuthorityHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workloadSwarmAuthorityBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          agent_id: 'director-workspace-1',
+          workspace_id: req.headers['x-workspace-id'],
+          status: 'active',
+          granted_scopes: ['director:read', 'director:dispatch', 'director:swarm'],
+          publishing_authority: false,
+          unrestricted_execution_authority: false
+        }));
       });
     } else if (req.url === '/director/workload/keys' && req.method === 'POST') {
       workloadKeyEnrollmentHeaders = req.headers;
@@ -1419,3 +1437,68 @@ test('Director workload key enrollment rejects operators before forwarding', asy
     server.close();
   }
 });
+
+test('Director Swarm authority upgrade forwards signed owner/admin context and remains admin-only', async () => {
+  workloadSwarmAuthorityHeaders = null;
+  workloadSwarmAuthorityBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const adminSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(adminSession.status, 200);
+    const adminCookie = adminSession.headers['set-cookie'][0].split(';')[0];
+    const body = { reason: 'Grant only bounded Director Swarm authority.' };
+    const granted = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director/swarm-authority',
+      headers: { cookie: adminCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(granted.status, 200);
+    assert.equal(granted.body.status, 'active');
+    assert.deepEqual(granted.body.granted_scopes, ['director:read', 'director:dispatch', 'director:swarm']);
+    assert.equal(granted.body.publishing_authority, false);
+    assert.equal(granted.body.unrestricted_execution_authority, false);
+    assert.ok(workloadSwarmAuthorityHeaders);
+    assert.equal(workloadSwarmAuthorityHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadSwarmAuthorityHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workloadSwarmAuthorityHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workloadSwarmAuthorityBody, body);
+    const canonical = [
+      workloadSwarmAuthorityHeaders['x-kcpg-context-timestamp'],
+      workloadSwarmAuthorityHeaders['x-kcpg-context-request-id'],
+      workloadSwarmAuthorityHeaders['x-kcpg-context-workspace-id'],
+      workloadSwarmAuthorityHeaders['x-kcpg-context-actor-id'],
+      workloadSwarmAuthorityHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expectedSignature = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadSwarmAuthorityHeaders['x-kcpg-context-signature'], expectedSignature);
+
+    workloadSwarmAuthorityHeaders = null;
+    const operatorSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(operatorSession.status, 200);
+    const operatorCookie = operatorSession.headers['set-cookie'][0].split(';')[0];
+    const denied = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director/swarm-authority',
+      headers: { cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(workloadSwarmAuthorityHeaders, null, 'non-admin must be rejected before backend forwarding');
+  } finally {
+    server.close();
+  }
+});
+
