@@ -191,20 +191,20 @@ router.all('/*', async (req, res, next) => {
       timeout: 30_000,
     });
 
-    // A 401 returned by the Python Director at this boundary means the
-    // browser/session authentication already passed KCPG, but the internal
-    // KCPG → Python service credential was rejected. Do not misreport that
-    // deployment trust failure as the user's bad credentials.
+    // An upstream 401 is not sufficient evidence that the KCPG service
+    // credential was rejected. Workload endpoints also return 401 for
+    // caller-specific failures (for example, an invalid/expired workload
+    // session or key-possession proof). Preserve the Director's structured
+    // error so the client can distinguish those cases. Never log credentials
+    // or proof material here.
     if (response.status === 401) {
-      logger.error('director_service_auth_failed', {
+      const upstreamErrorCode = typeof response.data?.error?.code === 'string'
+        ? response.data.error.code.slice(0, 120)
+        : null;
+      logger.warn('director_upstream_unauthorized', {
         path: req.originalUrl,
         requestId: req.requestId || null,
-      });
-      return res.status(502).json({
-        error: {
-          code: 'DIRECTOR_SERVICE_AUTH_FAILED',
-          message: 'KCPG authenticated the request, but the Python Director rejected the internal service credential',
-        },
+        upstreamErrorCode,
       });
     }
 
