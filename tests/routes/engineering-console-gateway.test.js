@@ -14,6 +14,7 @@ process.env.KCPG_CONTEXT_SIGNING_SECRET = 'test-context-signing-secret-long-enou
 
 const { createApp } = require('../../src/app');
 const config = require('../../src/config');
+const pythonClient = require('../../src/services/pythonClient');
 
 function listen(app, port = 0) {
   return new Promise((resolve, reject) => {
@@ -208,11 +209,23 @@ test('AI plan generation is operator-gated and forwards only the server-selected
   assert.equal(denied.status, 403);
   assert.equal(upstreamRequests.length, before);
 
-  const accepted = await request(gateway.port, {
-    method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/plan/generate',
-    headers: { authorization: `Bearer ${token()}` },
-  });
+  const originalCallPython = pythonClient.callPython;
+  let forwardedTimeout;
+  pythonClient.callPython = (args) => {
+    forwardedTimeout = args.timeout;
+    return originalCallPython(args);
+  };
+  let accepted;
+  try {
+    accepted = await request(gateway.port, {
+      method: 'POST', path: '/api/v1/engineering/console/tasks/task-1/plan/generate',
+      headers: { authorization: `Bearer ${token()}` },
+    });
+  } finally {
+    pythonClient.callPython = originalCallPython;
+  }
   assert.equal(accepted.status, 200);
+  assert.equal(forwardedTimeout, 90_000);
   const forwarded = upstreamRequests.at(-1);
   assert.equal(forwarded.url, '/api/v1/engineering/console/tasks/task-1/plan/generate');
   assert.equal(JSON.parse(forwarded.body).workspace_id, 'workspace-1');

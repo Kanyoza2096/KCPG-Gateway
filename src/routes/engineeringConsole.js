@@ -49,7 +49,7 @@ function cleanQuery(query, workspaceId) {
   return clean;
 }
 
-async function forward(req, res, next, { method, path, body, query } = {}) {
+async function forward(req, res, next, { method, path, body, query, timeout } = {}) {
   try {
     const result = await pythonClient.callPython({
       method: method || req.method,
@@ -57,6 +57,7 @@ async function forward(req, res, next, { method, path, body, query } = {}) {
       body,
       query: query === undefined ? undefined : cleanQuery(query, req.workspaceId),
       requestId: req.requestId,
+      timeout,
       traceparent: req.trace?.traceparent,
       user: { ...req.user, __requestWorkspaceId: req.workspaceId },
       gatewayContext: { actorId: req.user?.sub, actorRole: req.user?.role, workspaceId: req.workspaceId, requestId: req.requestId },
@@ -110,8 +111,17 @@ router.get('/tasks/:taskId/events', requireAuth, requireRole('viewer'), requireS
     } catch (err) { return next(err); }
   });
 
+// Structured AI planning can take longer than ordinary CRUD requests. Keep
+// the timeout scoped to this endpoint so the browser/gateway does not abandon
+// a valid model response that exceeds the generic 30-second upstream budget.
+const PLAN_GENERATION_TIMEOUT_MS = 90_000;
 router.post('/tasks/:taskId/plan/generate', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
-  (req, res, next) => forward(req, res, next, { method: 'POST', path: `/tasks/${encodeURIComponent(req.params.taskId)}/plan/generate`, body: { workspace_id: req.workspaceId } }));
+  (req, res, next) => forward(req, res, next, {
+    method: 'POST',
+    path: `/tasks/${encodeURIComponent(req.params.taskId)}/plan/generate`,
+    body: { workspace_id: req.workspaceId },
+    timeout: PLAN_GENERATION_TIMEOUT_MS,
+  }));
 
 router.post('/tasks/:taskId/plan', requireAuth, requireRole('operator'), requireScope('control.write'), requireWorkspace,
   (req, res, next) => {
