@@ -97,7 +97,7 @@ test('account listing forwards signed human super-admin context to Python', asyn
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
   assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
   assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
-  assert.equal(forwarded.headers['x-api-key'], 'Bearer test-internal-service-token');
+  assert.equal(forwarded.headers['x-api-key'], 'test-internal-service-token');
 });
 
 test('OAuth start is an explicit owner write and forwards no browser-supplied identity', async () => {
@@ -142,7 +142,7 @@ test('manual empty inbox requires a valid account UUID and forwards only server-
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
   assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
   assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
-  assert.equal(forwarded.headers['x-api-key'], 'Bearer test-internal-service-token');
+  assert.equal(forwarded.headers['x-api-key'], 'test-internal-service-token');
 });
 
 
