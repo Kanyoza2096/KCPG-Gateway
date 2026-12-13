@@ -129,7 +129,7 @@ test('manual empty inbox requires a valid account UUID and forwards only server-
 
   const accepted = await request(gateway.port, {
     method: 'POST',
-    path: '/api/v1/email-triage/accounts/' + accountId + '/manual-empty-inbox',
+    path: '/api/v1/email-triage/accounts/' + accountId + '/manual-empty-inbox?page_token=cursor-1',
     headers: { authorization: 'Bearer ' + token() },
     body: { owner_id: 'attacker', workspace_id: 'attacker-workspace', page_token: 'browser-controlled' },
   });
@@ -137,12 +137,25 @@ test('manual empty inbox requires a valid account UUID and forwards only server-
   assert.deepEqual(accepted.body, { ok: true, stats: { scanned: 100, trashed: 100 }, next_page_token: null });
   const forwarded = upstreamRequests.at(-1);
   assert.equal(forwarded.method, 'POST');
-  assert.equal(forwarded.url, '/api/v1/email-triage/accounts/' + accountId + '/manual-empty-inbox');
+  assert.equal(forwarded.url, '/api/v1/email-triage/accounts/' + accountId + '/manual-empty-inbox?page_token=cursor-1');
   assert.deepEqual(forwarded.body, {});
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
   assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
   assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
   assert.equal(forwarded.headers.authorization, 'Bearer test-internal-service-token');
+});
+
+
+test('manual empty inbox rejects oversized page cursors before forwarding', async () => {
+  const before = upstreamRequests.length;
+  const oversized = 'x'.repeat(4097);
+  const response = await request(gateway.port, {
+    method: 'POST',
+    path: '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/manual-empty-inbox?page_token=' + oversized,
+    headers: { authorization: 'Bearer ' + token() },
+  });
+  assert.equal(response.status, 400);
+  assert.equal(upstreamRequests.length, before);
 });
 
 test('manual empty inbox is denied without control.write and never reaches Python', async () => {
