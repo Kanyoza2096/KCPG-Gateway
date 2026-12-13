@@ -12,6 +12,7 @@ process.env.PYTHON_SERVICE_TOKEN = 'test-python-service-token-which-is-long-enou
 process.env.PYTHON_CORE_BASE_URL = 'http://127.0.0.1:10000';
 process.env.KCPG_CONTEXT_SIGNING_SECRET = 'test-kcpg-context-secret-that-is-long-enough';
 process.env.KCPG_PUBLIC_ORIGIN = 'https://gateway.example';
+process.env.RATE_LIMIT_MAX = '1000';
 
 const { createApp } = require('../../src/app');
 const config = require('../../src/config');
@@ -50,8 +51,25 @@ function request(port, options = {}) {
   });
 }
 
+function gatewayContextSignature(headers) {
+  const canonicalParts = [
+    headers['x-kcpg-context-timestamp'],
+    headers['x-kcpg-context-request-id'],
+    headers['x-kcpg-context-workspace-id'],
+    headers['x-kcpg-context-actor-id'],
+    headers['x-kcpg-context-actor-role'],
+  ];
+  if (headers['x-kcpg-context-platform-role'] !== undefined) {
+    canonicalParts.push(headers['x-kcpg-context-platform-role']);
+  }
+  return require('node:crypto')
+    .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+    .update(canonicalParts.join('|')).digest('hex');
+}
+
 let mockBackend;
 let directorRuntimeHeaders = null;
+const directorMissionReadHeaders = new Map();
 let workloadNonceHeaders = null;
 let workloadIdentityProvisionHeaders = null;
 let workloadIdentityProvisionBody = null;
@@ -232,6 +250,7 @@ test.before(() => {
       }));
     } else if (req.url === '/director/missions' || req.url.startsWith('/director/missions?') || req.url.startsWith('/director/missions/')) {
       directorRuntimeHeaders = req.headers;
+      directorMissionReadHeaders.set(req.url.split('?')[0], req.headers);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ mission_id: 'mission-a', workspace_id: req.headers['x-workspace-id'], events: [] }));
     } else if (req.url.startsWith('/api/v1/keys/engineering-worker') && req.method === 'POST') {
@@ -619,6 +638,7 @@ test('Director mission runtime proxy forwards a signed human actor envelope', as
 
 test('Director workspace mission index forwards a signed human actor envelope', async () => {
   directorRuntimeHeaders = null;
+  directorMissionReadHeaders.clear();
   const { server, port } = await listen(createApp());
   try {
     const session = await request(port, {
@@ -639,7 +659,290 @@ test('Director workspace mission index forwards a signed human actor envelope', 
     assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-id'], 'integration-user');
     assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-role'], 'operator');
     assert.equal(directorRuntimeHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
-    assert.match(directorRuntimeHeaders['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-platform-role'], undefined);
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-signature'], gatewayContextSignature(directorRuntimeHeaders));
+    assert.equal(directorMissionReadHeaders.get('/director/missions'), directorRuntimeHeaders);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director mission control projection forwards a signed human actor envelope', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const path = '/director/missions/mission_ca8e67e92f0b93ccc149/control';
+    const response = await request(port, {
+      path,
+      headers: { cookie },
+    });
+    assert.equal(response.status, 200);
+    const headers = directorMissionReadHeaders.get(path);
+    assert.ok(headers, 'mission control must be forwarded with a signed context');
+    assert.equal(headers['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(headers['x-kcpg-context-actor-role'], 'operator');
+    assert.equal(headers['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.equal(headers['x-kcpg-context-platform-role'], undefined, 'ordinary mission operators retain the legacy workspace-only signed context');
+    assert.equal(headers['x-kcpg-context-signature'], gatewayContextSignature(headers));
+  } finally {
+    server.close();
+  }
+});
+
+test('Director mission health and timeline reads forward a signed human actor envelope', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    for (const path of [
+      '/director/missions/mission-a/health',
+      '/director/missions/mission-a/orchestration/timeline',
+    ]) {
+      directorMissionReadHeaders.clear();
+      const response = await request(port, {
+        path,
+        headers: { cookie },
+      });
+      assert.equal(response.status, 200, path);
+      const headers = directorMissionReadHeaders.get(path);
+      assert.ok(headers, `${path} must be forwarded with a signed context`);
+      assert.equal(headers['x-kcpg-context-actor-id'], 'integration-user', path);
+      assert.equal(headers['x-kcpg-context-actor-role'], 'operator', path);
+      assert.equal(headers['x-kcpg-context-workspace-id'], 'workspace-1', path);
+      assert.equal(headers['x-kcpg-context-signature'], gatewayContextSignature(headers), path);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('explicitly supported Director mission orchestration reads forward a signed human actor envelope', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    for (const path of [
+      '/director/missions/mission-a/orchestration/partial-result',
+      '/director/missions/mission-a/orchestration/recovery',
+      '/director/missions/mission-a/orchestration/cost',
+      '/director/missions/mission-a/orchestration/scope-audit',
+      '/director/missions/mission-a/orchestration/worker-waves',
+      '/director/missions/mission-a/orchestration/worker-waves/wave-a',
+      '/director/missions/mission-a/orchestration/tasks/task-a/evidence',
+      '/director/missions/mission-a/orchestration/collaboration',
+    ]) {
+      directorMissionReadHeaders.clear();
+      const response = await request(port, {
+        path,
+        headers: { cookie },
+      });
+      assert.equal(response.status, 200, path);
+      const headers = directorMissionReadHeaders.get(path);
+      assert.ok(headers, `${path} must be forwarded with a signed context`);
+      assert.equal(headers['x-kcpg-context-actor-id'], 'integration-user', path);
+      assert.equal(headers['x-kcpg-context-actor-role'], 'operator', path);
+      assert.equal(headers['x-kcpg-context-workspace-id'], 'workspace-1', path);
+      assert.equal(headers['x-kcpg-context-signature'], gatewayContextSignature(headers), path);
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('HEAD mission reads receive the same signed workspace identity as GET', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const path = '/director/missions/mission-a/control';
+    const response = await request(port, {
+      method: 'HEAD',
+      path,
+      headers: { cookie },
+    });
+    assert.equal(response.status, 200);
+    const headers = directorMissionReadHeaders.get(path);
+    assert.ok(headers, 'HEAD mission control must be forwarded with a signed context');
+    assert.equal(headers['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(headers['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.equal(headers['x-kcpg-context-signature'], gatewayContextSignature(headers));
+  } finally {
+    server.close();
+  }
+});
+
+test('unknown Director mission subpaths do not inherit the privileged signed workspace identity', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    for (const path of [
+      '/director/missions/mission-a/unknown',
+      '/director/missions/mission-a/control/extra',
+      '/director/missions/mission-a/health/extra',
+      '/director/missions/mission-a/orchestration/unknown',
+      '/director/missions/mission-a/orchestration/tasks/task-a/evidence/extra',
+    ]) {
+      directorMissionReadHeaders.clear();
+      const response = await request(port, {
+        path,
+        headers: { cookie },
+      });
+      assert.equal(response.status, 200, path);
+      const headers = directorMissionReadHeaders.get(path);
+      assert.ok(headers, `${path} should still be proxied as an ordinary read`);
+      assert.equal(headers['x-kcpg-context-signature'], undefined, `${path} must not receive a signed workspace identity`);
+      assert.equal(headers['x-kcpg-context-actor-id'], undefined, path);
+      assert.equal(headers['x-kcpg-context-workspace-id'], undefined, path);
+    }
+
+    const readerSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'reader@example.test', password: 'valid-password' },
+    });
+    assert.equal(readerSession.status, 200);
+    const readerCookie = readerSession.headers['set-cookie'][0].split(';')[0];
+    directorMissionReadHeaders.clear();
+    const readerPath = '/director/missions/mission-a/unknown';
+    const readerResponse = await request(port, {
+      path: readerPath,
+      headers: { cookie: readerCookie },
+    });
+    assert.equal(readerResponse.status, 200, 'unknown mission subpaths require only ordinary control.read');
+    assert.equal(directorMissionReadHeaders.get(readerPath)['x-kcpg-context-signature'], undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director mission control projection allows a viewer with a signed viewer context', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'reader@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const path = '/director/missions/mission-a/control';
+    const response = await request(port, {
+      path,
+      headers: { cookie },
+    });
+    assert.equal(response.status, 200);
+    const headers = directorMissionReadHeaders.get(path);
+    assert.ok(headers);
+    assert.equal(headers['x-kcpg-context-actor-role'], 'viewer');
+    assert.equal(headers['x-kcpg-context-signature'], gatewayContextSignature(headers));
+  } finally {
+    server.close();
+  }
+});
+
+test('Director mission reads fail closed when the context signing secret is missing or weak', async () => {
+  directorMissionReadHeaders.clear();
+  const originalSecret = config.python.contextSigningSecret;
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    for (const secret of ['', 'too-short']) {
+      config.python.contextSigningSecret = secret;
+      directorMissionReadHeaders.clear();
+      const response = await request(port, {
+        path: '/director/missions/mission-a/control',
+        headers: { cookie },
+      });
+      assert.equal(response.status, 503, `secret ${JSON.stringify(secret)} must fail closed`);
+      assert.equal(response.body.error.code, 'DIRECTOR_CONTEXT_SIGNING_NOT_CONFIGURED');
+      assert.equal(directorMissionReadHeaders.size, 0);
+    }
+  } finally {
+    config.python.contextSigningSecret = originalSecret;
+    server.close();
+  }
+});
+
+test('Director mission orchestration mutations remain blocked by the durable command gateway', async () => {
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    for (const path of [
+      '/director/missions/mission-a/orchestration/tasks/task-a/assign',
+      '/director/missions/mission-a/orchestration/tasks/task-a/execute',
+      '/director/missions/mission-a/orchestration/worker-wave',
+      '/director/missions/mission-a/orchestration/swarm/assess',
+      '/director/missions/mission-a/orchestration/messages',
+      '/director/missions/mission-a/orchestration/unknown-mutation',
+      '/director/missions/mission-a%2Forchestration%2Ftasks%2Ftask-a%2Fassign',
+      '/director/tasks%2Ftask-a%2Fapprove',
+    ]) {
+      directorMissionReadHeaders.clear();
+      const response = await request(port, {
+        method: 'POST',
+        path,
+        headers: { cookie },
+        body: {},
+      });
+      assert.equal(response.status, 409, path);
+      assert.equal(response.body.error.code, 'DIRECTOR_RUNTIME_COMMAND_GATEWAY_REQUIRED', path);
+      assert.equal(directorMissionReadHeaders.size, 0, path);
+    }
   } finally {
     server.close();
   }
