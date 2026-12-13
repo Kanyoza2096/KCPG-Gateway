@@ -8,7 +8,8 @@ const jwt = require('jsonwebtoken');
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'test-gateway-secret-which-is-long-enough';
 process.env.CORS_ORIGINS = 'http://localhost:5173';
-process.env.PYTHON_CORE_BASE_URL = 'http://127.0.0.1:10000';
+const PYTHON_TEST_PORT = 20000 + (process.pid % 20000);
+process.env.PYTHON_CORE_BASE_URL = 'http://127.0.0.1:' + PYTHON_TEST_PORT;
 process.env.PYTHON_SERVICE_TOKEN = 'test-internal-service-token';
 process.env.KCPG_CONTEXT_SIGNING_SECRET = 'test-context-signing-secret-long-enough';
 
@@ -65,7 +66,7 @@ test.before(async () => {
       upstreamRequests.push({ method: req.method, url: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : undefined });
       const response = req.url.endsWith('/oauth/start')
         ? { authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth?state=one-time' }
-        : req.url.endsWith('/manual-empty-inbox')
+        : new URL(req.url, 'http://localhost').pathname.endsWith('/manual-empty-inbox')
           ? { ok: true, stats: { scanned: 100, trashed: 100 }, next_page_token: null }
         : req.url.endsWith('/accounts')
           ? { accounts: [] }
@@ -75,7 +76,7 @@ test.before(async () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(response));
     });
-  }, 10000);
+  }, PYTHON_TEST_PORT);
   gateway = await listen(createApp());
 });
 
@@ -96,7 +97,7 @@ test('account listing forwards signed human super-admin context to Python', asyn
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
   assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
   assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
-  assert.equal(forwarded.headers.authorization, 'Bearer test-internal-service-token');
+  assert.equal(forwarded.headers['x-api-key'], 'Bearer test-internal-service-token');
 });
 
 test('OAuth start is an explicit owner write and forwards no browser-supplied identity', async () => {
@@ -141,7 +142,7 @@ test('manual empty inbox requires a valid account UUID and forwards only server-
   assert.equal(forwarded.headers['x-kcpg-context-actor-id'], '11111111-1111-4111-8111-111111111111');
   assert.equal(forwarded.headers['x-kcpg-context-platform-role'], 'super_admin');
   assert.match(forwarded.headers['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
-  assert.equal(forwarded.headers.authorization, 'Bearer test-internal-service-token');
+  assert.equal(forwarded.headers['x-api-key'], 'Bearer test-internal-service-token');
 });
 
 
