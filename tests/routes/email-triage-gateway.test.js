@@ -42,7 +42,7 @@ function request(port, { method = 'GET', path, headers = {}, body } = {}) {
   });
 }
 
-function token({ role = 'owner', principalType = 'human', platformRole = 'super_admin', scopes = ['control.read', 'control.write'] } = {}) {
+function token({ role = 'owner', principalType = 'human', platformRole = 'super_admin' } = {}) {
   return jwt.sign({
     sub: '11111111-1111-4111-8111-111111111111',
     email: 'owner@example.test',
@@ -50,7 +50,6 @@ function token({ role = 'owner', principalType = 'human', platformRole = 'super_
     workspace_id: 'workspace-1',
     principal_type: principalType,
     platform_role: platformRole,
-    scopes,
   }, config.auth.jwtSecret, { algorithm: 'HS256', audience: config.auth.audience });
 }
 
@@ -158,12 +157,12 @@ test('manual empty inbox rejects oversized page cursors before forwarding', asyn
   assert.equal(upstreamRequests.length, before);
 });
 
-test('manual empty inbox is denied without control.write and never reaches Python', async () => {
+test('manual empty inbox is denied to non-super-admin principals and never reaches Python', async () => {
   const before = upstreamRequests.length;
   const response = await request(gateway.port, {
     method: 'POST',
     path: '/api/v1/email-triage/accounts/11111111-1111-4111-8111-111111111112/manual-empty-inbox',
-    headers: { authorization: 'Bearer ' + token({ scopes: ['control.read'] }) },
+    headers: { authorization: 'Bearer ' + token({ platformRole: 'operator' }) },
   });
   assert.equal(response.status, 403);
   assert.equal(upstreamRequests.length, before);
