@@ -122,12 +122,24 @@ router.post('/accounts/:accountId/manual-empty-inbox', ...ownerOnly, requireScop
       error.code = 'BAD_REQUEST';
       return next(error);
     }
-    // The backend owns the bounded pagination/batch loop. Do not accept a
-    // browser-supplied identity, workspace, or cleanup policy override.
+    const query = {};
+    if (req.query.page_token !== undefined) {
+      if (typeof req.query.page_token !== 'string' || req.query.page_token.length > 4096) {
+        const error = new Error('page_token must be a string no longer than 4096 characters');
+        error.status = 400;
+        error.code = 'BAD_REQUEST';
+        return next(error);
+      }
+      query.page_token = req.query.page_token;
+    }
+    // The backend owns the bounded pagination/batch loop. Forward only its
+    // opaque continuation cursor; actor and workspace identity remain signed
+    // gateway context and cannot be supplied by the browser.
     return forward(req, res, next, {
       method: 'POST',
       path: '/accounts/' + encodeURIComponent(accountId) + '/manual-empty-inbox',
       body: {},
+      query,
     });
   });
 
