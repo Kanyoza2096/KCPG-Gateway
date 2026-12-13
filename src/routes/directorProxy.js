@@ -18,66 +18,127 @@ const router = express.Router();
  * Authorization (defense-in-depth):
  *   - All methods: requireAuth + requireWorkspace
  *   - Reads (GET/HEAD): min role viewer + control.read (or *)
+ *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
  *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
  */
 router.use(requireAuth);
 router.use(requireWorkspace);
 
-function assertDirectorAccess(req) {
+// Backend workspace-scoped mission reads. Keep this list exact: an unknown
+// mission subpath must not inherit the privileged signed workspace identity.
+// Source: services/director/api.py and the backend Director workload identity
+// route authority map.
+const SAFE_RESOURCE_ID = '[A-Za-z0-9_-]{1,128}';
+const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
+  /^\/missions$/,
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/control$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/health$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/timeline$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/partial-result$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/recovery$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/cost$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/scope-audit$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/collaboration$`),
+]);
+
+function isWorkspaceMissionReadPath(path) {
+  return WORKSPACE_MISSION_READ_PATTERNS.some((pattern) => pattern.test(path));
+}
+
+function normalizeClassificationPath(path) {
+  // Express preserves percent-encoded separators in req.path while the Python
+  // ASGI router decodes them. Classify the decoded form so an encoded slash
+  // cannot evade a route-specific authorization or mutation gate.
+  return path.replace(/%2f/ig, '/').replace(/%5c/ig, '/');
+}
+
+function classifyDirectorRoute(req) {
+  const path = normalizeClassificationPath(req.path);
   const mutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method);
-  const supervisorReconciliationRoute = req.method === 'POST'
-    && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
-  const strategicPlanRevisionRoute = req.method === 'PATCH'
-    && /^\/strategic-plans\/[^/]+\/revise$/.test(req.path);
-  const cognitionAuthorityReadRoute = req.method === 'GET'
-    && req.path === '/platform/cognition/authority';
-  const cognitionAuthorityModeRoute = req.method === 'POST'
-    && req.path === '/platform/cognition/authority/mode';
-  const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
-  const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
-  const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
-  const workloadSwarmAuthorityRoute = req.method === 'POST' && req.path === '/workload/identities/director/swarm-authority';
-  const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
-  const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
-    && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
-  const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
-  const runtimeKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/runtime-key/enroll-and-verify';
-  const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
-  const workloadAdminMutationRoute = workloadIdentityProvisionRoute
-    || workloadSwarmAuthorityRoute
-    || engineeringWorkerIdentityProvisionRoute
-    || engineeringWorkerIdentityActivationRoute
-    || workloadKeyEnrollmentRoute
-    || runtimeKeyEnrollmentRoute
-    || workloadSessionRenewalRoute;
-  const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
-  const isPlatformSuperAdmin = req.user?.principalType === 'human'
-    && req.user?.platformRole === 'super_admin';
-  if ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && !isPlatformSuperAdmin) {
+  const readMethod = req.method === 'GET' || req.method === 'HEAD';
+  const supervisorReconciliation = req.method === 'POST'
+    && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(path);
+  const strategicPlanRevision = req.method === 'PATCH'
+    && /^\/strategic-plans\/[^/]+\/revise$/.test(path);
+  const cognitionAuthorityRead = req.method === 'GET'
+    && path === '/platform/cognition/authority';
+  const cognitionAuthorityMode = req.method === 'POST'
+    && path === '/platform/cognition/authority/mode';
+  const cognitionAuthority = cognitionAuthorityRead || cognitionAuthorityMode;
+  const workspaceAdmissionPolicy = path === '/workspace/admission-policy';
+  const workloadIdentityProvision = req.method === 'POST' && path === '/workload/identities/director';
+  const workloadSwarmAuthority = req.method === 'POST' && path === '/workload/identities/director/swarm-authority';
+  const engineeringWorkerIdentityProvision = req.method === 'POST' && path === '/workload/identities/engineering-worker';
+  const engineeringWorkerIdentityActivation = req.method === 'POST'
+    && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(path);
+  const workloadKeyEnrollment = req.method === 'POST' && path === '/workload/keys';
+  const runtimeKeyEnrollment = req.method === 'POST' && path === '/workload/runtime-key/enroll-and-verify';
+  const workloadSessionRenewal = req.method === 'POST' && path === '/workload/sessions/renew';
+  const workloadAdminMutation = workloadIdentityProvision
+    || workloadSwarmAuthority
+    || engineeringWorkerIdentityProvision
+    || engineeringWorkerIdentityActivation
+    || workloadKeyEnrollment
+    || runtimeKeyEnrollment
+    || workloadSessionRenewal;
+  const workloadNonce = req.method === 'POST' && path === '/workload/nonce';
+  const governedTaskDecision = path.startsWith('/tasks/')
+    && (path.endsWith('/approve') || path.endsWith('/reject'))
+    && path.split('/').length === 4;
+  // Mutation detection stays deliberately broad so an unrecognized mission
+  // orchestration path cannot reach the backend and bypass the durable KCPG
+  // command transaction boundary.
+  const missionRuntimePath = path.startsWith('/missions/') && path.includes('/orchestration/');
+  const workspaceMissionRead = readMethod && isWorkspaceMissionReadPath(path);
+  const missionRuntimeMutation = mutating && missionRuntimePath;
+  const missionScoped = workspaceMissionRead || missionRuntimeMutation;
+
+  return {
+    mutating,
+    supervisorReconciliation,
+    strategicPlanRevision,
+    cognitionAuthority,
+    workspaceAdmissionPolicy,
+    workloadAdminMutation,
+    workloadNonce,
+    governedTaskDecision,
+    missionRuntimePath,
+    missionScoped,
+    isPlatformSuperAdmin: req.user?.principalType === 'human'
+      && req.user?.platformRole === 'super_admin',
+  };
+}
+
+function assertDirectorAccess(req) {
+  const route = classifyDirectorRoute(req);
+  if ((route.supervisorReconciliation || route.strategicPlanRevision || route.cognitionAuthority)
+    && !route.isPlatformSuperAdmin) {
     throw new ForbiddenError(
-      strategicPlanRevisionRoute
+      route.strategicPlanRevision
         ? 'Director strategic plan revision requires a human platform Super Admin'
-        : cognitionAuthorityRoute
+        : route.cognitionAuthority
           ? 'Director cognition authority requires a human platform Super Admin'
           : 'Persistent Director reconciliation requires a human platform Super Admin'
     );
   }
-  const minRole = mutating ? ((workspaceAdmissionPolicyRoute || workloadAdminMutationRoute || workloadNonceRoute) ? 'admin' : 'operator') : 'viewer';
-  const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
-  const workspaceMissionIndexRoute = req.path === '/missions';
-  const missionReadRoute = runtimeRoute || workspaceMissionIndexRoute;
-  const requiredScopes = missionReadRoute
-    ? (mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
-    : (mutating ? ['control.write'] : ['control.read']);
+  const minRole = route.mutating
+    ? ((route.workspaceAdmissionPolicy || route.workloadAdminMutation || route.workloadNonce) ? 'admin' : 'operator')
+    : 'viewer';
+  const requiredScopes = route.missionScoped
+    ? (route.mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
+    : (route.mutating ? ['control.write'] : ['control.read']);
 
-  if (!isPlatformSuperAdmin && !roleAtLeast(req.user?.role, minRole)) {
+  if (!route.isPlatformSuperAdmin && !roleAtLeast(req.user?.role, minRole)) {
     throw new ForbiddenError(
-      `Director ${mutating ? 'mutation' : 'read'} requires role >= ${minRole}`
+      `Director ${route.mutating ? 'mutation' : 'read'} requires role >= ${minRole}`
     );
   }
   if (!hasScopes(req.user, requiredScopes)) {
     throw new ForbiddenError(
-      `Director ${mutating ? 'mutation' : 'read'} requires scope ${requiredScopes.join(' or ')}`
+      `Director ${route.mutating ? 'mutation' : 'read'} requires scope ${requiredScopes.join(' or ')}`
     );
   }
 }
@@ -85,31 +146,10 @@ function assertDirectorAccess(req) {
 router.all('/*', async (req, res, next) => {
   try {
     assertDirectorAccess(req);
-    const runtimeRoute = req.path.startsWith('/missions/') && req.path.includes('/orchestration/');
-    const workspaceMissionIndexRoute = req.path === '/missions';
-    const supervisorReconciliationRoute = req.method === 'POST'
-      && /^\/supervision\/cycles\/[^/]+\/reconcile$/.test(req.path);
-    const strategicPlanRevisionRoute = req.method === 'PATCH'
-      && /^\/strategic-plans\/[^/]+\/revise$/.test(req.path);
-    const cognitionAuthorityReadRoute = req.method === 'GET'
-      && req.path === '/platform/cognition/authority';
-    const cognitionAuthorityModeRoute = req.method === 'POST'
-      && req.path === '/platform/cognition/authority/mode';
-    const cognitionAuthorityRoute = cognitionAuthorityReadRoute || cognitionAuthorityModeRoute;
-    const workspaceAdmissionPolicyRoute = req.path === '/workspace/admission-policy';
-    const workloadIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/director';
-    const workloadSwarmAuthorityRoute = req.method === 'POST' && req.path === '/workload/identities/director/swarm-authority';
-    const engineeringWorkerIdentityProvisionRoute = req.method === 'POST' && req.path === '/workload/identities/engineering-worker';
-    const engineeringWorkerIdentityActivationRoute = req.method === 'POST'
-      && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(req.path);
-    const workloadKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/keys';
-    const runtimeKeyEnrollmentRoute = req.method === 'POST' && req.path === '/workload/runtime-key/enroll-and-verify';
-    const workloadSessionRenewalRoute = req.method === 'POST' && req.path === '/workload/sessions/renew';
-    const workloadNonceRoute = req.method === 'POST' && req.path === '/workload/nonce';
-    const governedTaskDecisionRoute = req.path.startsWith('/tasks/') && (req.path.endsWith('/approve') || req.path.endsWith('/reject')) && req.path.split('/').length === 4;
+    const route = classifyDirectorRoute(req);
     if (
-      ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)
-      && (runtimeRoute || governedTaskDecisionRoute)
+      route.mutating
+      && (route.missionRuntimePath || route.governedTaskDecision)
     ) {
       return res.status(409).json({
         error: {
@@ -148,7 +188,7 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and protected identity/admission routes require a signed
     // human actor envelope. The Python service token authenticates KCPG as a
     // machine; this HMAC binds the authenticated actor and platform role.
-    if (runtimeRoute || workspaceMissionIndexRoute || supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute || workspaceAdmissionPolicyRoute || workloadIdentityProvisionRoute || workloadSwarmAuthorityRoute || engineeringWorkerIdentityProvisionRoute || engineeringWorkerIdentityActivationRoute || workloadKeyEnrollmentRoute || runtimeKeyEnrollmentRoute || workloadNonceRoute || workloadSessionRenewalRoute) {
+    if (route.missionScoped || route.supervisorReconciliation || route.strategicPlanRevision || route.cognitionAuthority || route.workspaceAdmissionPolicy || route.workloadAdminMutation || route.workloadNonce) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
         return res.status(503).json({
@@ -169,7 +209,7 @@ router.all('/*', async (req, res, next) => {
       const workspaceId = String(req.workspaceId || '');
       const contextRequestId = String(req.requestId || crypto.randomUUID());
       if (!actorId || !workspaceId || !['viewer', 'operator', 'admin', 'owner'].includes(actorRole)
-        || ((supervisorReconciliationRoute || strategicPlanRevisionRoute || cognitionAuthorityRoute) && platformRole !== 'super_admin')) {
+        || ((route.supervisorReconciliation || route.strategicPlanRevision || route.cognitionAuthority) && platformRole !== 'super_admin')) {
         return res.status(403).json({ error: { code: 'DIRECTOR_CONTEXT_INCOMPLETE', message: 'A valid signed human platform operator context is required' } });
       }
       const canonicalParts = [timestamp, contextRequestId, workspaceId, actorId, actorRole];
