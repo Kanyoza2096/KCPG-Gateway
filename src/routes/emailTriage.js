@@ -112,6 +112,25 @@ router.get('/cleanup-history', ...ownerOnly, requireScope('control.read'),
     return forward(req, res, next, { path: '/cleanup-history', query });
   });
 
+
+router.post('/accounts/:accountId/manual-empty-inbox', ...ownerOnly, requireScope('control.write'),
+  (req, res, next) => {
+    const accountId = String(req.params.accountId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(accountId)) {
+      const error = new Error('accountId must be a UUID');
+      error.status = 400;
+      error.code = 'BAD_REQUEST';
+      return next(error);
+    }
+    // The backend owns the bounded pagination/batch loop. Do not accept a
+    // browser-supplied identity, workspace, or cleanup policy override.
+    return forward(req, res, next, {
+      method: 'POST',
+      path: '/accounts/' + encodeURIComponent(accountId) + '/manual-empty-inbox',
+      body: {},
+    });
+  });
+
 router.post('/accounts/:accountId/cleanup-policy', ...ownerOnly, requireScope('control.write'),
   (req, res, next) => {
     const accountId = String(req.params.accountId || '');
