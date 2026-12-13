@@ -106,7 +106,7 @@ router.get('/cleanup-history', ...ownerOnly, requireScope('control.read'),
     if (typeof req.query.account_id === 'string' && /^[0-9a-f-]{36}$/i.test(req.query.account_id)) {
       query.account_id = req.query.account_id;
     }
-    if (typeof req.query.limit === 'string' && /^\\d{1,3}$/.test(req.query.limit)) {
+    if (req.query.limit !== undefined && /^\d{1,3}$/.test(String(req.query.limit))) {
       query.limit = Math.min(Math.max(Number(req.query.limit), 1), 100);
     }
     return forward(req, res, next, { path: '/cleanup-history', query });
