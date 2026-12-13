@@ -731,6 +731,7 @@
         "description",
         "success_criteria",
         "constraints",
+        "intent_context",
         "workspace_id"
       ],
       "workspaceRequired": true,
