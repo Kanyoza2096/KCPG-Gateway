@@ -62,7 +62,7 @@ router.get('/entries', ...ownerOnly, requireScope('control.read'),
     if (typeof req.query.account_id === 'string' && req.query.account_id.length <= 64) {
       query.account_id = req.query.account_id;
     }
-    if (typeof req.query.limit === 'string' && /^\d{1,3}$/.test(req.query.limit)) {
+    if (req.query.limit !== undefined && /^\d{1,3}$/.test(String(req.query.limit))) {
       query.limit = Math.min(Math.max(Number(req.query.limit), 1), 100);
     }
     return forward(req, res, next, { path: '/entries', query });
@@ -106,10 +106,41 @@ router.get('/cleanup-history', ...ownerOnly, requireScope('control.read'),
     if (typeof req.query.account_id === 'string' && /^[0-9a-f-]{36}$/i.test(req.query.account_id)) {
       query.account_id = req.query.account_id;
     }
-    if (typeof req.query.limit === 'string' && /^\\d{1,3}$/.test(req.query.limit)) {
+    if (req.query.limit !== undefined && /^\d{1,3}$/.test(String(req.query.limit))) {
       query.limit = Math.min(Math.max(Number(req.query.limit), 1), 100);
     }
     return forward(req, res, next, { path: '/cleanup-history', query });
+  });
+
+
+router.post('/accounts/:accountId/manual-empty-inbox', ...ownerOnly, requireScope('control.write'),
+  (req, res, next) => {
+    const accountId = String(req.params.accountId || '');
+    if (!/^[0-9a-f-]{36}$/i.test(accountId)) {
+      const error = new Error('accountId must be a UUID');
+      error.status = 400;
+      error.code = 'BAD_REQUEST';
+      return next(error);
+    }
+    const query = {};
+    if (req.query.page_token !== undefined) {
+      if (typeof req.query.page_token !== 'string' || req.query.page_token.length > 4096) {
+        const error = new Error('page_token must be a string no longer than 4096 characters');
+        error.status = 400;
+        error.code = 'BAD_REQUEST';
+        return next(error);
+      }
+      query.page_token = req.query.page_token;
+    }
+    // The backend owns the bounded pagination/batch loop. Forward only its
+    // opaque continuation cursor; actor and workspace identity remain signed
+    // gateway context and cannot be supplied by the browser.
+    return forward(req, res, next, {
+      method: 'POST',
+      path: '/accounts/' + encodeURIComponent(accountId) + '/manual-empty-inbox',
+      body: {},
+      query,
+    });
   });
 
 router.post('/accounts/:accountId/cleanup-policy', ...ownerOnly, requireScope('control.write'),

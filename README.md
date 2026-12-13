@@ -58,6 +58,16 @@ AUTH_DISABLED=true
 | `publish.dry_run` | operator |
 | `director.hands` | owner |
 
+
+## Personal Gmail Triage
+
+KCPG exposes explicit owner-authorized routes for the personal Gmail triage vertical. The manual inbox-empty action requires a human platform super-admin, an authorized workspace, and the `control.write` scope; it forwards an empty request body with gateway-signed actor/workspace context. Gmail pagination and bounded Trash batches remain backend-owned.
+
+| Method | Path | Minimum gateway authority |
+|--------|------|---------------------------|
+| GET | `/api/v1/email-triage/accounts` | super-admin + `control.read` |
+| POST | `/api/v1/email-triage/accounts/:accountId/manual-empty-inbox` | super-admin + `control.write` |
+
 ## AI Software Engineering Vertical
 
 KCPG exposes explicit authenticated routes for the KDO Engineering Console; it does not use the generic proxy escape hatch for these operations.
