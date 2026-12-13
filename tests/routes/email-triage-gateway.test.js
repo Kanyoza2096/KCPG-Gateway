@@ -15,11 +15,11 @@ process.env.KCPG_CONTEXT_SIGNING_SECRET = 'test-context-signing-secret-long-enou
 const { createApp } = require('../../src/app');
 const config = require('../../src/config');
 
-function listen(app) {
+function listen(app, port = 0) {
   return new Promise((resolve, reject) => {
     const server = http.createServer(app);
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+    server.listen(port, '127.0.0.1', () => resolve({ server, port: server.address().port }));
   });
 }
 
@@ -75,7 +75,7 @@ test.before(async () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(response));
     });
-  });
+  }, 10000);
   gateway = await listen(createApp());
 });
 
