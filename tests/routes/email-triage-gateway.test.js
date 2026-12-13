@@ -58,7 +58,7 @@ let gateway;
 let upstreamRequests = [];
 
 test.before(async () => {
-  upstream = await listen(http.createServer((req, res) => {
+  upstream = await listen((req, res) => {
     let raw = '';
     req.on('data', (chunk) => { raw += chunk.toString(); });
     req.on('end', () => {
@@ -75,7 +75,7 @@ test.before(async () => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify(response));
     });
-  }));
+  });
   gateway = await listen(createApp());
 });
 
