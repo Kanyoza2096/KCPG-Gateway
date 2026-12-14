@@ -73,7 +73,7 @@ router.all('/*', async (req, res, next) => {
       'X-KCPG-Context-Request-ID': requestId,
       'X-KCPG-Context-Workspace-ID': workspaceId,
       'X-KCPG-Context-Actor-ID': actorId,
-      'X-KCPG-Context-Actor-ROLE': actorRole,
+      'X-KCPG-Context-Actor-Role': actorRole,
       'X-KCPG-Context-Platform-Role': platformRole,
       'X-KCPG-Context-Signature': crypto.createHmac('sha256', secret).update(canonical).digest('hex'),
     };
