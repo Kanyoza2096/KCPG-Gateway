@@ -13,13 +13,14 @@ const router = express.Router();
 router.use(requireAuth);
 router.use(requireWorkspace);
 
-// This BFF intentionally exposes read-only diagnostics and bounded GET probes.
-// Queue, execution, recovery, certification and mutation endpoints are not
-// reachable through the browser gateway.
+// This BFF exposes read-only diagnostics, bounded GET probes and the
+// evidence-only Director advisory. Queue, execution, recovery, certification
+// and mutation endpoints are not reachable through the browser gateway.
 const ALLOWED = new Map([
   ['GET /catalog', '/catalog'],
   ['GET /health', '/health'],
   ['POST /diagnostics', '/diagnostics'],
+  ['POST /director/advisory', '/director/advisory'],
   ['GET /integrations', '/integrations'],
   ['POST /integrations/probe', '/integrations/probe'],
   ['GET /runs', '/runs'],

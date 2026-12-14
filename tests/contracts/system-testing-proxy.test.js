@@ -10,11 +10,12 @@ const source = fs.readFileSync(
   'utf8'
 );
 
-test('system testing BFF exposes only fixed read-only diagnostics routes', () => {
+test('system testing BFF exposes only fixed read-only diagnostics and advisory routes', () => {
   for (const route of [
     "['GET /catalog', '/catalog']",
     "['GET /health', '/health']",
     "['POST /diagnostics', '/diagnostics']",
+    "['POST /director/advisory', '/director/advisory']",
     "['GET /integrations', '/integrations']",
     "['POST /integrations/probe', '/integrations/probe']",
     "['GET /runs', '/runs']",
