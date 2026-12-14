@@ -13,13 +13,14 @@ const router = express.Router();
 router.use(requireAuth);
 router.use(requireWorkspace);
 
-// This BFF intentionally exposes read-only diagnostics and bounded GET probes.
-// Queue, execution, recovery, certification and mutation endpoints are not
-// reachable through the browser gateway.
+// This BFF exposes read-only diagnostics, bounded GET probes and the
+// evidence-only Director advisory. Queue, execution, recovery, certification
+// and mutation endpoints are not reachable through the browser gateway.
 const ALLOWED = new Map([
   ['GET /catalog', '/catalog'],
   ['GET /health', '/health'],
   ['POST /diagnostics', '/diagnostics'],
+  ['POST /director/advisory', '/director/advisory'],
   ['GET /integrations', '/integrations'],
   ['POST /integrations/probe', '/integrations/probe'],
   ['GET /runs', '/runs'],
@@ -72,7 +73,7 @@ router.all('/*', async (req, res, next) => {
       'X-KCPG-Context-Request-ID': requestId,
       'X-KCPG-Context-Workspace-ID': workspaceId,
       'X-KCPG-Context-Actor-ID': actorId,
-      'X-KCPG-Context-Actor-Role': actorRole,
+      'X-KCPG-Context-Actor-ROLE': actorRole,
       'X-KCPG-Context-Platform-Role': platformRole,
       'X-KCPG-Context-Signature': crypto.createHmac('sha256', secret).update(canonical).digest('hex'),
     };
