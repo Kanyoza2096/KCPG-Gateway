@@ -13,9 +13,9 @@ const router = express.Router();
 router.use(requireAuth);
 router.use(requireWorkspace);
 
-// This BFF exposes read-only diagnostics, bounded GET probes and the
-// evidence-only Director advisory. Queue, execution, recovery, certification
-// and mutation endpoints are not reachable through the browser gateway.
+// This BFF exposes read-only diagnostics plus one narrowly-scoped operator
+// action: enqueue a read-only whole-KDO run. Execution, recovery, cancellation,
+// certification and schedule mutation remain unavailable through the browser gateway.
 const ALLOWED = new Map([
   ['GET /catalog', '/catalog'],
   ['GET /health', '/health'],
@@ -24,6 +24,10 @@ const ALLOWED = new Map([
   ['GET /integrations', '/integrations'],
   ['POST /integrations/probe', '/integrations/probe'],
   ['GET /runs', '/runs'],
+  ['GET /readiness', '/readiness'],
+  ['GET /schedules', '/schedules'],
+  ['GET /worker', '/worker'],
+  ['POST /runs', '/runs'],
   ['GET /evidence', '/evidence'],
 ]);
 
@@ -35,7 +39,19 @@ router.all('/*', async (req, res, next) => {
         error: { code: 'SYSTEM_TESTING_ROUTE_NOT_ALLOWLISTED', message: 'System testing route not allowlisted' },
       });
     }
-    if (!roleAtLeast(req.user?.role, 'viewer') || !hasScopes(req.user, ['control.read'])) {
+    const isEnqueue = req.method === 'POST' && targetPath === '/runs';
+    if (isEnqueue) {
+      if (!roleAtLeast(req.user?.role, 'operator') || !hasScopes(req.user, ['control.write'])) {
+        throw new ForbiddenError('Enqueueing a system test run requires operator role and control.write scope');
+      }
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (body.suite !== 'whole_kdo' || body.mode !== 'read_only'
+          || Object.keys(body).some((key) => !['suite', 'mode'].includes(key))) {
+        return res.status(400).json({
+          error: { code: 'SYSTEM_TESTING_RUN_REQUEST_INVALID', message: 'Only read-only whole-KDO runs can be enqueued from the command center' },
+        });
+      }
+    } else if (!roleAtLeast(req.user?.role, 'viewer') || !hasScopes(req.user, ['control.read'])) {
       throw new ForbiddenError('System testing diagnostics require viewer role and control.read scope');
     }
     const pythonBaseUrl = config.python.baseUrl;
@@ -82,7 +98,12 @@ router.all('/*', async (req, res, next) => {
       method: req.method,
       url: `${pythonBaseUrl}/api/v1/kdo/system-testing${targetPath}`,
       params: req.query,
-      data: req.method === 'POST' ? {} : undefined,
+      data: isEnqueue ? {
+        suite: 'whole_kdo',
+        mode: 'read_only',
+        max_attempts: 3,
+        idempotency_key: `command-center:${requestId}`,
+      } : (req.method === 'POST' ? {} : undefined),
       headers,
       validateStatus: () => true,
       timeout: 10_000,
