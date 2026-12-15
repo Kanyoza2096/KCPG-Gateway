@@ -21,8 +21,39 @@ const router = express.Router();
  *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
  *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
  */
-router.use(requireAuth);
-router.use(requireWorkspace);
+// The backend DirectorWorkloadClient renews its own workload session by calling
+// back through the public gateway origin so the DPoP htu binding matches. Those
+// two POSTs are server-to-server: they carry no human Authorization and present
+// their credentials in the JSON body plus a DPoP possession proof. Admit exactly
+// these two paths without human auth; every other unauthenticated Director route
+// still fails closed. The gateway adds no actor/workspace context and no service
+// bearer, so the backend stays the sole verifier of the registered identity,
+// key, nonce, DPoP proof, and workspace/agent binding.
+const BACKEND_SESSION_RENEWAL_PATHS = Object.freeze([
+  '/workload/session-renewal-nonce',
+  '/workload/session-renewal',
+]);
+
+function isBackendSessionRenewalPassthrough(req) {
+  // Literal, case-sensitive, POST-only match. Express preserves percent-encoding
+  // in req.path, so encoded separators or lookalike paths do not qualify and
+  // fall through to the normal human-auth gate.
+  return req.method === 'POST'
+    && BACKEND_SESSION_RENEWAL_PATHS.includes(req.path);
+}
+
+function requireDirectorAuth(req, res, next) {
+  if (isBackendSessionRenewalPassthrough(req)) return next();
+  return requireAuth(req, res, next);
+}
+
+function requireDirectorWorkspace(req, res, next) {
+  if (isBackendSessionRenewalPassthrough(req)) return next();
+  return requireWorkspace(req, res, next);
+}
+
+router.use(requireDirectorAuth);
+router.use(requireDirectorWorkspace);
 
 // Backend workspace-scoped mission reads. Keep this list exact: an unknown
 // mission subpath must not inherit the privileged signed workspace identity.
@@ -90,6 +121,7 @@ function classifyDirectorRoute(req) {
     || workloadSessionRenewal
     || workloadSessionProbe;
   const workloadNonce = req.method === 'POST' && path === '/workload/nonce';
+  const backendSessionRenewalPassthrough = isBackendSessionRenewalPassthrough(req);
   const governedTaskDecision = path.startsWith('/tasks/')
     && (path.endsWith('/approve') || path.endsWith('/reject'))
     && path.split('/').length === 4;
@@ -110,6 +142,7 @@ function classifyDirectorRoute(req) {
     workloadAdminMutation,
     workloadSessionProbe,
     workloadNonce,
+    backendSessionRenewalPassthrough,
     governedTaskDecision,
     missionRuntimePath,
     missionScoped,
@@ -120,6 +153,7 @@ function classifyDirectorRoute(req) {
 
 function assertDirectorAccess(req) {
   const route = classifyDirectorRoute(req);
+  if (route.backendSessionRenewalPassthrough) return;
   if (route.workloadSessionProbe && req.user?.principalType !== 'human') {
     throw new ForbiddenError('Director workload session probe requires a verified human workspace operator');
   }
@@ -152,10 +186,85 @@ function assertDirectorAccess(req) {
   }
 }
 
+function relayDirectorResponse(req, res, response) {
+  // An upstream 401 is not sufficient evidence that the KCPG service
+  // credential was rejected. Workload endpoints also return 401 for
+  // caller-specific failures (for example, an invalid/expired workload
+  // session or key-possession proof). Preserve the Director's structured
+  // error so the client can distinguish those cases. Never log credentials
+  // or proof material here.
+  if (response.status === 401) {
+    const upstreamErrorCode = typeof response.data?.error?.code === 'string'
+      ? response.data.error.code.slice(0, 120)
+      : null;
+    logger.warn('director_upstream_unauthorized', {
+      path: req.originalUrl,
+      requestId: req.requestId || null,
+      upstreamErrorCode,
+    });
+  }
+
+  res.status(response.status);
+  if (response.headers['content-type']?.includes('application/json')) {
+    res.json(response.data);
+  } else {
+    res.send(response.data);
+  }
+}
+
+/**
+ * Forward the backend's own workload session renewal handshake. The KCPG service
+ * bearer authenticates only the gateway-to-backend hop (the backend's outer
+ * middleware requires a trusted service credential for these two Director paths);
+ * it cannot substitute for the workload proof, which the backend verifies from
+ * the untouched JSON body and DPoP header. No human identity, workspace, or
+ * signed actor context is injected, so the backend remains the sole verifier of
+ * the registered identity/key/grants, nonce, proof, and binding before it
+ * rotates a bounded session expiry without adding authority.
+ */
+async function forwardBackendSessionRenewal(req, res) {
+  const pythonBaseUrl = config.python.baseUrl;
+  const pythonServiceToken = config.python.serviceToken;
+  if (!pythonBaseUrl || !pythonServiceToken) {
+    return res.status(500).json({
+      error: {
+        code: 'DIRECTOR_PROXY_NOT_CONFIGURED',
+        message: 'Python backend not configured',
+      },
+    });
+  }
+
+  const headers = {
+    Authorization: `Bearer ${pythonServiceToken}`,
+    'Content-Type': 'application/json',
+    'X-Request-Id': req.requestId || '',
+    'X-Correlation-ID': req.requestId || '',
+  };
+  // Preserve the caller's possession proof verbatim. The backend binds it to
+  // the exact renewal target and rejects it if anything is rewritten.
+  const dpopProof = req.headers.dpop;
+  if (typeof dpopProof === 'string' && dpopProof.trim()) headers.DPoP = dpopProof;
+
+  const targetPath = `/director${req.originalUrl.split('?')[0].replace(/^\/director/, '')}`;
+  const response = await axios({
+    method: 'POST',
+    url: `${pythonBaseUrl}${targetPath}`,
+    params: req.query,
+    data: req.body,
+    headers,
+    validateStatus: () => true,
+    timeout: 30_000,
+  });
+  return relayDirectorResponse(req, res, response);
+}
+
 router.all('/*', async (req, res, next) => {
   try {
     assertDirectorAccess(req);
     const route = classifyDirectorRoute(req);
+    if (route.backendSessionRenewalPassthrough) {
+      return await forwardBackendSessionRenewal(req, res);
+    }
     if (
       route.mutating
       && (route.missionRuntimePath || route.governedTaskDecision)
@@ -245,29 +354,7 @@ router.all('/*', async (req, res, next) => {
       timeout: 30_000,
     });
 
-    // An upstream 401 is not sufficient evidence that the KCPG service
-    // credential was rejected. Workload endpoints also return 401 for
-    // caller-specific failures (for example, an invalid/expired workload
-    // session or key-possession proof). Preserve the Director's structured
-    // error so the client can distinguish those cases. Never log credentials
-    // or proof material here.
-    if (response.status === 401) {
-      const upstreamErrorCode = typeof response.data?.error?.code === 'string'
-        ? response.data.error.code.slice(0, 120)
-        : null;
-      logger.warn('director_upstream_unauthorized', {
-        path: req.originalUrl,
-        requestId: req.requestId || null,
-        upstreamErrorCode,
-      });
-    }
-
-    res.status(response.status);
-    if (response.headers['content-type']?.includes('application/json')) {
-      res.json(response.data);
-    } else {
-      res.send(response.data);
-    }
+    relayDirectorResponse(req, res, response);
   } catch (err) {
     if (err instanceof ForbiddenError) return next(err);
     logger.error('director_proxy_failed', { message: err.message, path: req.originalUrl });
