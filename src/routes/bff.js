@@ -24,7 +24,7 @@ const READ_PREFIXES = [
   '/council', '/autonomy', '/owner', '/rate-limits', '/system', '/slo', '/timeline',
   '/status', '/features', '/notifications', '/schedule', '/ai/brain',
   '/director', '/switch', '/models', '/diagnostics', '/commands', '/website-integrations', '/admin/knowledge',
-  '/runtime', '/command-center', '/onboarding', '/business-activation', '/website-integrations',
+  '/runtime', '/command-center', '/onboarding', '/intelligence/brain', '/business-activation', '/website-integrations',
   '/admin/knowledge',
 ];
 
@@ -36,7 +36,7 @@ const OWNER_MUTATION_PREFIXES = [
 
 const SENSITIVE_READ_PREFIXES = [
   '/keys', '/owner', '/users', '/audit-logs', '/logs', '/integrations', '/github',
-  '/outbox', '/decisions', '/connectors', '/sector-packs', '/ai-control-plane', '/failure-recovery', '/social-accounts', '/tenants', '/applications', '/plugins', '/workspaces', '/secrets', '/business-activation', '/admin/knowledge',
+  '/outbox', '/decisions', '/connectors', '/sector-packs', '/ai-control-plane', '/failure-recovery', '/social-accounts', '/tenants', '/applications', '/plugins', '/workspaces', '/secrets', '/business-activation', '/admin/knowledge', '/intelligence/brain',
 ];
 
 const GLOBAL_READ_PREFIXES = ['/status', '/features'];
