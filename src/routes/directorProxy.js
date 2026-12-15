@@ -21,8 +21,24 @@ const router = express.Router();
  *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
  *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
  */
-router.use(requireAuth);
-router.use(requireWorkspace);
+// The Director's self-renewal client is a server-to-server caller. Its two
+// exact renewal endpoints authenticate the KCPG service credential and verify
+// the registered public key/one-time DPoP proof in the Python backend. Do not
+// require or synthesize a browser identity for this transport.
+function isDirectorSessionRenewalTransport(req) {
+  const path = normalizeClassificationPath(req.path);
+  return req.method === 'POST' && (
+    path === '/workload/session-renewal-nonce'
+    || path === '/workload/session-renewal'
+  );
+}
+
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireAuth(req, res, next)
+));
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireWorkspace(req, res, next)
+));
 
 // Backend workspace-scoped mission reads. Keep this list exact: an unknown
 // mission subpath must not inherit the privileged signed workspace identity.
@@ -81,6 +97,10 @@ function classifyDirectorRoute(req) {
   // _human_workspace_operator, so it needs the same verified admin envelope as
   // /workload/sessions/renew; an unsigned forward looks like a machine caller.
   const workloadSessionProbe = req.method === 'POST' && path === '/workload/session-renewal-probe';
+  const workloadSessionTransport = req.method === 'POST' && (
+    path === '/workload/session-renewal-nonce'
+    || path === '/workload/session-renewal'
+  );
   const workloadAdminMutation = workloadIdentityProvision
     || workloadSwarmAuthority
     || engineeringWorkerIdentityProvision
@@ -109,6 +129,7 @@ function classifyDirectorRoute(req) {
     workspaceAdmissionPolicy,
     workloadAdminMutation,
     workloadSessionProbe,
+    workloadSessionTransport,
     workloadNonce,
     governedTaskDecision,
     missionRuntimePath,
@@ -120,6 +141,10 @@ function classifyDirectorRoute(req) {
 
 function assertDirectorAccess(req) {
   const route = classifyDirectorRoute(req);
+  // Only the two exact POST renewal transport endpoints may use the
+  // service-to-service path; their backend handlers enforce registered-key
+  // and DPoP checks. All browser-facing Director routes remain authenticated.
+  if (route.workloadSessionTransport) return;
   if (route.workloadSessionProbe && req.user?.principalType !== 'human') {
     throw new ForbiddenError('Director workload session probe requires a verified human workspace operator');
   }
@@ -191,6 +216,12 @@ router.all('/*', async (req, res, next) => {
     if (req.user?.sub) headers['X-User-Id'] = String(req.user.sub);
     if (req.user?.role) headers['X-User-Role'] = String(req.user.role);
     if (req.workspaceId) headers['X-Workspace-ID'] = String(req.workspaceId);
+    // Preserve only the DPoP proof header on the exact machine renewal
+    // transport routes. Never accept a caller Authorization header: KCPG
+    // always supplies its own Python service credential above.
+    if (route.workloadSessionTransport && req.headers.dpop) {
+      headers.DPoP = String(req.headers.dpop);
+    }
     // /workload/nonce is the initial key-possession challenge. It must be
     // reachable before a workload token exists; the backend binds the nonce
     // to an already-enrolled key/session and the signed human workspace.
