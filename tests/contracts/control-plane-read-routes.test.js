@@ -17,6 +17,7 @@ const readOnlyEvidencePrefixes = [
   '/ai-control-plane',
   '/failure-recovery',
   '/tenants',
+  '/intelligence/brain',
 ];
 
 test('authoritative evidence read surfaces are explicitly exposed', () => {
