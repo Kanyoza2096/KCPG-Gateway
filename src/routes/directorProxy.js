@@ -77,13 +77,18 @@ function classifyDirectorRoute(req) {
   const workloadKeyEnrollment = req.method === 'POST' && path === '/workload/keys';
   const runtimeKeyEnrollment = req.method === 'POST' && path === '/workload/runtime-key/enroll-and-verify';
   const workloadSessionRenewal = req.method === 'POST' && path === '/workload/sessions/renew';
+  // Operator-only renewal health check. The backend gates it on
+  // _human_workspace_operator, so it needs the same verified admin envelope as
+  // /workload/sessions/renew; an unsigned forward looks like a machine caller.
+  const workloadSessionProbe = req.method === 'POST' && path === '/workload/session-renewal-probe';
   const workloadAdminMutation = workloadIdentityProvision
     || workloadSwarmAuthority
     || engineeringWorkerIdentityProvision
     || engineeringWorkerIdentityActivation
     || workloadKeyEnrollment
     || runtimeKeyEnrollment
-    || workloadSessionRenewal;
+    || workloadSessionRenewal
+    || workloadSessionProbe;
   const workloadNonce = req.method === 'POST' && path === '/workload/nonce';
   const governedTaskDecision = path.startsWith('/tasks/')
     && (path.endsWith('/approve') || path.endsWith('/reject'))
@@ -103,6 +108,7 @@ function classifyDirectorRoute(req) {
     cognitionAuthority,
     workspaceAdmissionPolicy,
     workloadAdminMutation,
+    workloadSessionProbe,
     workloadNonce,
     governedTaskDecision,
     missionRuntimePath,
@@ -114,6 +120,9 @@ function classifyDirectorRoute(req) {
 
 function assertDirectorAccess(req) {
   const route = classifyDirectorRoute(req);
+  if (route.workloadSessionProbe && req.user?.principalType !== 'human') {
+    throw new ForbiddenError('Director workload session probe requires a verified human workspace operator');
+  }
   if ((route.supervisorReconciliation || route.strategicPlanRevision || route.cognitionAuthority)
     && !route.isPlatformSuperAdmin) {
     throw new ForbiddenError(
@@ -188,6 +197,8 @@ router.all('/*', async (req, res, next) => {
     // Mission runtime and protected identity/admission routes require a signed
     // human actor envelope. The Python service token authenticates KCPG as a
     // machine; this HMAC binds the authenticated actor and platform role.
+    // /workload/session-renewal-probe resolves its operator through the same
+    // signed envelope: the backend rejects a bare service-credential caller.
     if (route.missionScoped || route.supervisorReconciliation || route.strategicPlanRevision || route.cognitionAuthority || route.workspaceAdmissionPolicy || route.workloadAdminMutation || route.workloadNonce) {
       const secret = config.python.contextSigningSecret;
       if (!secret || secret.length < 32) {
