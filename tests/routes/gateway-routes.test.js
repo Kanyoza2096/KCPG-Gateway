@@ -81,6 +81,10 @@ let runtimeKeyEnrollmentHeaders = null;
 let runtimeKeyEnrollmentBody = null;
 let workloadSessionRenewalHeaders = null;
 let workloadSessionRenewalBody = null;
+let directorRenewalNonceHeaders = null;
+let directorRenewalNonceBody = null;
+let directorRenewalHeaders = null;
+let directorRenewalBody = null;
 let supervisorReconciliationHeaders = null;
 let supervisorReconciliationBody = null;
 let strategicPlanRevisionHeaders = null;
@@ -237,6 +241,24 @@ test.before(() => {
         workloadSessionRenewalBody = JSON.parse(rawBody || '{}');
         res.writeHead(201, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'active', workspace_id: req.headers['x-workspace-id'], authority_added: false }));
+      });
+    } else if (req.url === '/director/workload/session-renewal-nonce' && req.method === 'POST') {
+      directorRenewalNonceHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        directorRenewalNonceBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ purpose: 'session_renewal', nonce: 'renewal-nonce' }));
+      });
+    } else if (req.url === '/director/workload/session-renewal' && req.method === 'POST') {
+      directorRenewalHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        directorRenewalBody = JSON.parse(rawBody || '{}');
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'active', authority_added: false }));
       });
     } else if (req.url === '/director/workload/nonce' && req.method === 'POST') {
       workloadNonceHeaders = req.headers;
@@ -1577,6 +1599,63 @@ test('workspace admission policy write is rejected for an operator before forwar
 
 
 
+
+test('Director machine session-renewal transport forwards only exact POST routes without browser auth and preserves DPoP', async () => {
+  directorRenewalNonceHeaders = null;
+  directorRenewalNonceBody = null;
+  directorRenewalHeaders = null;
+  directorRenewalBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const identity = {
+      workspace_id: 'workspace-1',
+      agent_id: 'director-workspace-1',
+      public_jwk: { kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43) },
+    };
+    const challenge = await request(port, {
+      method: 'POST',
+      path: '/director/workload/session-renewal-nonce',
+      body: identity,
+    });
+    assert.equal(challenge.status, 200);
+    assert.equal(challenge.body.purpose, 'session_renewal');
+    assert.deepEqual(directorRenewalNonceBody, identity);
+    assert.equal(directorRenewalNonceHeaders.authorization, `Bearer ${process.env.PYTHON_SERVICE_TOKEN}`);
+    assert.equal(directorRenewalNonceHeaders['x-user-id'], undefined);
+    assert.equal(directorRenewalNonceHeaders['x-workspace-id'], undefined);
+
+    const proof = 'eyJhbGciOiJFZERTQSJ9.test-proof';
+    const renewalBody = { ...identity, possession_proof: proof, session_ttl_seconds: 28800 };
+    const renewed = await request(port, {
+      method: 'POST',
+      path: '/director/workload/session-renewal',
+      headers: { DPoP: proof, Authorization: 'Bearer untrusted-caller-token' },
+      body: renewalBody,
+    });
+    assert.equal(renewed.status, 201);
+    assert.deepEqual(directorRenewalBody, renewalBody);
+    assert.equal(directorRenewalHeaders.authorization, `Bearer ${process.env.PYTHON_SERVICE_TOKEN}`);
+    assert.equal(directorRenewalHeaders.dpop, proof, 'registered-key DPoP proof must reach backend unchanged');
+    assert.equal(directorRenewalHeaders['x-user-id'], undefined);
+    assert.equal(directorRenewalHeaders['x-workspace-id'], undefined);
+    assert.notEqual(directorRenewalHeaders.authorization, 'Bearer untrusted-caller-token');
+
+    const wrongMethod = await request(port, {
+      method: 'GET',
+      path: '/director/workload/session-renewal-nonce',
+    });
+    assert.equal(wrongMethod.status, 401, 'non-POST requests must retain normal authentication');
+
+    const neighboringRoute = await request(port, {
+      method: 'POST',
+      path: '/director/workload/nonce',
+      body: identity,
+    });
+    assert.equal(neighboringRoute.status, 401, 'unlisted workload routes must retain normal authentication');
+  } finally {
+    server.close();
+  }
+});
 
 test('Director workload session renewal forwards signed workspace admin context and rejects operators', async () => {
   workloadSessionRenewalHeaders = null;
