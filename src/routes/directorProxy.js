@@ -87,6 +87,7 @@ function classifyDirectorRoute(req) {
   const workspaceAdmissionPolicy = path === '/workspace/admission-policy';
   const workloadIdentityProvision = req.method === 'POST' && path === '/workload/identities/director';
   const workloadSwarmAuthority = req.method === 'POST' && path === '/workload/identities/director/swarm-authority';
+  const workloadPublishHandoffAuthority = req.method === 'POST' && path === '/workload/identities/director/publish-handoff-authority';
   const engineeringWorkerIdentityProvision = req.method === 'POST' && path === '/workload/identities/engineering-worker';
   const engineeringWorkerIdentityActivation = req.method === 'POST'
     && /^\/workload\/identities\/engineering-worker\/[^/]+\/activate$/.test(path);
@@ -103,6 +104,7 @@ function classifyDirectorRoute(req) {
   );
   const workloadAdminMutation = workloadIdentityProvision
     || workloadSwarmAuthority
+    || workloadPublishHandoffAuthority
     || engineeringWorkerIdentityProvision
     || engineeringWorkerIdentityActivation
     || workloadKeyEnrollment

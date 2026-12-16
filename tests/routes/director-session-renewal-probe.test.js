@@ -19,6 +19,7 @@ const { createApp } = require('../../src/app');
 const config = require('../../src/config');
 
 const PROBE_PATH = '/director/workload/session-renewal-probe';
+const AUTHORITY_PATH = '/director/workload/identities/director/publish-handoff-authority';
 const SIGNING_SECRET = process.env.KCPG_CONTEXT_SIGNING_SECRET;
 const IDENTITIES = Object.freeze({
   'owner@example.test': { role: 'owner', sub: 'owner-user' },
@@ -30,6 +31,7 @@ const IDENTITIES = Object.freeze({
 let mockBackend;
 let mockBaseUrl;
 let probeRequests = [];
+let authorityRequests = [];
 
 function listen(app) {
   return new Promise((resolve, reject) => {
@@ -124,6 +126,16 @@ test.before(async () => {
           platformRole: null,
         }));
       }
+      if (req.url === AUTHORITY_PATH && req.method === 'POST') {
+        authorityRequests.push({ headers: req.headers, body: JSON.parse(raw || '{}') });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({
+          authority_added: true,
+          publish_handoff_route_only: true,
+          unrestricted_execution_authority: false,
+          workspace_id: req.headers['x-workspace-id'],
+        }));
+      }
       if (req.url === PROBE_PATH && req.method === 'POST') {
         probeRequests.push({ headers: req.headers, body: JSON.parse(raw || '{}') });
         res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -148,6 +160,7 @@ test.before(async () => {
 
 test.beforeEach(() => {
   probeRequests = [];
+  authorityRequests = [];
   config.python.baseUrl = mockBaseUrl;
 });
 
@@ -176,6 +189,63 @@ test('owner session forwards a signed workspace-owner envelope to the renewal pr
     assert.equal(headers['x-kcpg-context-signature'], signedContext(headers));
     assert.equal(headers.authorization, `Bearer ${process.env.PYTHON_SERVICE_TOKEN}`);
     assert.deepEqual(probeRequests[0].body, {});
+  } finally {
+    server.close();
+  }
+});
+
+test('owner session forwards a signed workspace-owner envelope to the publish-handoff authority route', async () => {
+  const { server, port } = await listen(createApp());
+  try {
+    const cookie = await login(port, 'owner@example.test');
+    const reason = 'Authorize the single mission-bound Action Kernel handoff only.';
+    const response = await request(port, {
+      method: 'POST',
+      path: AUTHORITY_PATH,
+      headers: { cookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { reason },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.body.authority_added, true);
+    assert.equal(authorityRequests.length, 1);
+    const headers = authorityRequests[0].headers;
+    assert.equal(headers['x-kcpg-context-actor-id'], 'owner-user');
+    assert.equal(headers['x-kcpg-context-actor-role'], 'owner');
+    assert.equal(headers['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.equal(headers['x-workspace-id'], 'workspace-1');
+    assert.equal(headers['x-kcpg-context-signature'], signedContext(headers));
+    assert.equal(headers.authorization, `Bearer ${process.env.PYTHON_SERVICE_TOKEN}`);
+    assert.deepEqual(authorityRequests[0].body, { reason });
+    assert.equal(probeRequests.length, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test('admin session forwards signed context while operator sessions cannot grant publish-handoff authority', async () => {
+  const { server, port } = await listen(createApp());
+  try {
+    const adminCookie = await login(port, 'admin@example.test');
+    const adminResponse = await request(port, {
+      method: 'POST',
+      path: AUTHORITY_PATH,
+      headers: { cookie: adminCookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { reason: 'Authorize the single mission-bound Action Kernel handoff only.' },
+    });
+    assert.equal(adminResponse.status, 200);
+    assert.equal(authorityRequests.length, 1);
+    assert.equal(authorityRequests[0].headers['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(authorityRequests[0].headers['x-kcpg-context-signature'], signedContext(authorityRequests[0].headers));
+
+    const operatorCookie = await login(port, 'operator@example.test');
+    const operatorResponse = await request(port, {
+      method: 'POST',
+      path: AUTHORITY_PATH,
+      headers: { cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body: { reason: 'Authorize the single mission-bound Action Kernel handoff only.' },
+    });
+    assert.equal(operatorResponse.status, 403);
+    assert.equal(authorityRequests.length, 1);
   } finally {
     server.close();
   }
