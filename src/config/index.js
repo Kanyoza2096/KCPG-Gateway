@@ -62,6 +62,14 @@ const schema = z.object({
 
   EVENT_MAX_SKEW_MS: z.coerce.number().int().positive().default(300_000),
   REQUIRE_EVENT_SIGNATURE: z.string().transform((v) => v === 'true' || v === '1').default('false'),
+
+  // Read-only workspace inspection adapter (Stage 1). Disabled until the
+  // backend inspection contract is merged and an operator deliberately enables it.
+  INSPECTION_ADAPTER_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'),
+  INSPECTION_UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(8_000),
+  INSPECTION_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(4_194_304).default(262_144),
+  INSPECTION_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
+  INSPECTION_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -183,5 +191,13 @@ module.exports = {
     signingSecret: (env.KCPG_EVENT_SIGNING_SECRET || env.PYTHON_EVENT_SIGNING_SECRET || '').trim(),
     maxSkewMs: env.EVENT_MAX_SKEW_MS,
     requireSignature: env.REQUIRE_EVENT_SIGNATURE,
+  },
+
+  inspection: {
+    enabled: env.INSPECTION_ADAPTER_ENABLED,
+    upstreamTimeoutMs: env.INSPECTION_UPSTREAM_TIMEOUT_MS,
+    maxResponseBytes: env.INSPECTION_MAX_RESPONSE_BYTES,
+    rateLimitMax: env.INSPECTION_RATE_LIMIT_MAX,
+    rateLimitWindowMs: env.INSPECTION_RATE_LIMIT_WINDOW_MS,
   },
 };

@@ -21,7 +21,7 @@ const corsMiddleware = cors({
     'Idempotency-Key',
     'traceparent',
   ],
-  exposedHeaders: ['X-Request-Id', 'X-Command-Id', 'traceparent'],
+  exposedHeaders: ['X-Request-Id', 'X-Correlation-ID', 'X-Inspection-Stage', 'X-KCPG-Inspection-Integration', 'X-Command-Id', 'traceparent'],
 });
 
 module.exports = { corsMiddleware };

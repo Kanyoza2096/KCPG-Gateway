@@ -1,0 +1,49 @@
+name: KCPG Inspection Gateway Adapter
+
+on:
+  pull_request:
+    branches:
+      - KDO
+    paths:
+      - "src/routes/inspection.js"
+      - "src/contracts/workspaceInspection.js"
+      - "src/services/inspectionRateLimit.js"
+      - "src/services/redisRateLimitStore.js"
+      - "src/services/pythonClient.js"
+      - "src/config/index.js"
+      - "src/routes/index.js"
+      - "src/middleware/cors.js"
+      - "tests/security/inspection-gateway-adapter.test.js"
+      - "tests/contracts/inspection-adapter-contract.test.js"
+      - "docs/INSPECTION_GATEWAY_STAGE1_ADAPTER.md"
+      - ".github/workflows/kcpg-inspection-gateway.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspection-gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run focused inspection adapter tests
+        run: npm run test:inspection
