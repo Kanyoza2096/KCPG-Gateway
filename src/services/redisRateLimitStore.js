@@ -15,6 +15,11 @@ class RedisRateLimitStore {
     this.windowMs = options.windowMs;
   }
 
+  /** True only when the shared Redis connection is ready to serve counters. */
+  isReady() {
+    return Boolean(this.client && this.client.status === 'ready');
+  }
+
   async start() {
     if (this.client) return;
     this.client = new Redis(config.redis.url, {
@@ -57,17 +62,33 @@ class RedisRateLimitStore {
 const globalStore = new RedisRateLimitStore('kcpg:rl:global');
 const commandStore = new RedisRateLimitStore('kcpg:rl:command');
 const authStore = new RedisRateLimitStore('kcpg:rl:auth');
+// Read-only inspection reads use a dedicated shared window. The inspection
+// adapter never accepts a process-local fallback for this store.
+const inspectionStore = new RedisRateLimitStore('kcpg:rl:inspection:read');
 
 async function startRateLimitStores() {
   if (!config.isProd) return true;
   await globalStore.start();
   await commandStore.start();
   await authStore.start();
+  await inspectionStore.start();
   return true;
 }
 
 async function stopRateLimitStores() {
-  await Promise.allSettled([globalStore.shutdown(), commandStore.shutdown(), authStore.shutdown()]);
+  await Promise.allSettled([
+    globalStore.shutdown(),
+    commandStore.shutdown(),
+    authStore.shutdown(),
+    inspectionStore.shutdown(),
+  ]);
 }
 
-module.exports = { globalStore, commandStore, authStore, startRateLimitStores, stopRateLimitStores };
+module.exports = {
+  globalStore,
+  commandStore,
+  authStore,
+  inspectionStore,
+  startRateLimitStores,
+  stopRateLimitStores,
+};

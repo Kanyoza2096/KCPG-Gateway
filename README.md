@@ -49,7 +49,15 @@ AUTH_DISABLED=true
 | GET | `/api/v1/commands` | List allowlisted commands |
 | POST | `/api/v1/commands/:id` | Execute allowlisted command |
 | GET | `/api/v1/commands/:id/transactions/:transactionId` | Recover a durable command transaction |
+| GET | `/api/v1/inspection/workspace/:workspaceId/{sources,decisions,executions,action-intents,agents,runs}` | Read-only workspace inspection adapter (disabled by default; pending backend contract merge) |
 | * | `/api/v1/proxy/*` | Disabled escape-hatch; production uses explicit BFF routes |
+
+The inspection adapter is a GET-only, workspace-scoped read surface. It is
+mounted before the generic BFF, requires a human session and an active
+workspace, forwards identity only through the signed KCPG human-context
+envelope, and fails closed when disabled or when the shared Redis rate limiter
+is unavailable. See `docs/INSPECTION_GATEWAY_STAGE1_ADAPTER.md`. It is not
+activated by this change; the backend contract is on an unmerged PR.
 
 ## Commands (allowlist)
 

@@ -29,7 +29,7 @@ const client = axios.create({
 /**
  * Call Python autonomous core.
  */
-async function callPython({ method = 'GET', path, body, query, requestId, user, timeout, traceparent, commandId, gatewayContext, workloadAuth }) {
+async function callPython({ method = 'GET', path, body, query, requestId, user, timeout, traceparent, commandId, gatewayContext, workloadAuth, maxContentLength, maxBodyLength, maxRedirects, logPath }) {
   const headers = {};
   if (requestId) {
     headers['X-Request-Id'] = requestId;
@@ -99,6 +99,9 @@ async function callPython({ method = 'GET', path, body, query, requestId, user, 
       params: query,
       headers,
       timeout: timeout || 30_000,
+      ...(Number.isFinite(maxContentLength) ? { maxContentLength } : {}),
+      ...(Number.isFinite(maxBodyLength) ? { maxBodyLength } : {}),
+      ...(Number.isFinite(maxRedirects) ? { maxRedirects } : {}),
     });
 
     metrics.observeUpstream({ durationMs: Number(process.hrtime.bigint() - started) / 1e6, statusCode: res.status });
@@ -116,7 +119,7 @@ async function callPython({ method = 'GET', path, body, query, requestId, user, 
 
     if (res.status >= 500) {
       logger.error('python_upstream_5xx', {
-        path,
+        path: logPath || path,
         status: res.status,
         requestId,
       });
@@ -135,7 +138,7 @@ async function callPython({ method = 'GET', path, body, query, requestId, user, 
     if (err instanceof UpstreamError) throw err;
     metrics.observeUpstream({ durationMs: Number(process.hrtime.bigint() - started) / 1e6, statusCode: 0, failed: true });
     logger.error('python_upstream_unreachable', {
-      path,
+      path: logPath || path,
       message: err.message,
       requestId,
     });

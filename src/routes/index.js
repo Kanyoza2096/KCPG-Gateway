@@ -16,6 +16,7 @@ const runtimeDiagnostics = require('./runtimeDiagnostics');
 const engineeringConsole = require('./engineeringConsole');
 const emailTriage = require('./emailTriage');
 const systemTesting = require('./systemTesting');
+const inspection = require('./inspection');
 
 const router = express.Router();
 
@@ -31,6 +32,9 @@ router.use('/api/v1/command-center', runtimeDiagnostics);
 router.use('/api/v1/engineering/console', engineeringConsole);
 router.use('/api/v1/email-triage', emailTriage);
 router.use('/api/v1/system-testing', systemTesting);
+// Read-only Stage 1 workspace inspection adapter. Mounted before the generic
+// BFF so inspection paths can never fall through to a broader proxy surface.
+router.use('/api/v1/inspection', inspection);
 router.use('/api/v1/commands', commands);
 router.use('/api/v1/internal/events', internalEvents);
 router.use('/api/v1/proxy', proxy);
