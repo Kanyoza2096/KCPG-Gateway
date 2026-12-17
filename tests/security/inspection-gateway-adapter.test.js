@@ -399,15 +399,17 @@ test('caller-supplied workspace and identity headers are rejected', async () => 
 
 test('all non-GET verbs are denied', async () => {
   const before = upstreamRequests.length;
-  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']) {
     const res = await request(gateway.port, {
       method,
       path: '/api/v1/inspection/workspace/ws-a/sources',
       headers: { authorization: `Bearer ${token()}` },
     });
     assert.equal(res.status, 405, `${method} must be denied`);
-    assert.equal(res.body.error.code, 'INSPECTION_METHOD_NOT_ALLOWED');
     assert.match(String(res.headers.allow || ''), /GET/);
+    if (method !== 'HEAD') {
+      assert.equal(res.body.error.code, 'INSPECTION_METHOD_NOT_ALLOWED');
+    }
   }
   assert.equal(upstreamRequests.length, before);
 });
