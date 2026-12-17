@@ -996,6 +996,39 @@ test('Director mission runtime proxy denies viewer task assignment', async () =>
 });
 
 
+test('Director workforce design and preview are advisory POSTs, not governed runtime mutations', async () => {
+  directorRuntimeHeaders = null;
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+
+    for (const action of ['design', 'preview']) {
+      const response = await request(port, {
+        method: 'POST',
+        path: `/director/missions/mission-a/orchestration/workforce/${action}`,
+        headers: { cookie },
+        body: { task_ids: ['task-a'], objective: 'Assess required expertise' },
+      });
+      assert.equal(response.status, 200, action);
+      assert.equal(response.body.mission_id, 'mission-a');
+      assert.ok(directorMissionReadHeaders.has(`/director/missions/mission-a/orchestration/workforce/${action}`));
+    }
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.match(directorRuntimeHeaders['x-kcpg-context-signature'], /^[a-f0-9]{64}$/);
+  } finally {
+    server.close();
+  }
+});
+
 test('Director mission runtime mutations cannot bypass durable KCPG command transactions', async () => {
   directorRuntimeHeaders = null;
   const { server, port } = await listen(createApp());
