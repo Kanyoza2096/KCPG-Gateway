@@ -78,8 +78,8 @@ router.use((_req, res, next) => {
 
 // GET-only namespace. No router.all, no generic passthrough, no mutation verbs.
 router.use((req, res, next) => {
-  if (req.method === 'GET' || req.method === 'HEAD') return next();
-  res.setHeader('Allow', 'GET, HEAD');
+  if (req.method === 'GET') return next();
+  res.setHeader('Allow', 'GET');
   return inspectionError(res, 405, 'INSPECTION_METHOD_NOT_ALLOWED', 'Inspection endpoints are GET-only');
 });
 
