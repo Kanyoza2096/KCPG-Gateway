@@ -119,12 +119,19 @@ function classifyDirectorRoute(req) {
   // orchestration path cannot reach the backend and bypass the durable KCPG
   // command transaction boundary.
   const missionRuntimePath = path.startsWith('/missions/') && path.includes('/orchestration/');
+  // Exact POST allowlist for read-only workforce assessments. These endpoints
+  // return advisory plans only: no mission writes, agent dispatch or authority grant.
+  const advisoryWorkforceAssessment = req.method === 'POST' && (
+    /^\/missions\/[A-Za-z0-9_-]{1,128}\/orchestration\/workforce\/design$/.test(path)
+    || /^\/missions\/[A-Za-z0-9_-]{1,128}\/orchestration\/workforce\/preview$/.test(path)
+  );
   const workspaceMissionRead = readMethod && isWorkspaceMissionReadPath(path);
-  const missionRuntimeMutation = mutating && missionRuntimePath;
-  const missionScoped = workspaceMissionRead || missionRuntimeMutation;
+  const missionRuntimeMutation = mutating && missionRuntimePath && !advisoryWorkforceAssessment;
+  const missionScoped = workspaceMissionRead || missionRuntimeMutation || advisoryWorkforceAssessment;
 
   return {
     mutating,
+    advisoryWorkforceAssessment,
     supervisorReconciliation,
     strategicPlanRevision,
     cognitionAuthority,
@@ -160,12 +167,13 @@ function assertDirectorAccess(req) {
           : 'Persistent Director reconciliation requires a human platform Super Admin'
     );
   }
-  const minRole = route.mutating
+  const authorityMutation = route.mutating && !route.advisoryWorkforceAssessment;
+  const minRole = authorityMutation
     ? ((route.workspaceAdmissionPolicy || route.workloadAdminMutation || route.workloadNonce) ? 'admin' : 'operator')
     : 'viewer';
   const requiredScopes = route.missionScoped
-    ? (route.mutating ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
-    : (route.mutating ? ['control.write'] : ['control.read']);
+    ? (authorityMutation ? ['control.write', 'director.write'] : ['control.read', 'director.read'])
+    : (authorityMutation ? ['control.write'] : ['control.read']);
 
   if (!route.isPlatformSuperAdmin && !roleAtLeast(req.user?.role, minRole)) {
     throw new ForbiddenError(
@@ -185,6 +193,7 @@ router.all('/*', async (req, res, next) => {
     const route = classifyDirectorRoute(req);
     if (
       route.mutating
+      && !route.advisoryWorkforceAssessment
       && (route.missionRuntimePath || route.governedTaskDecision)
     ) {
       return res.status(409).json({
