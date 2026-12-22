@@ -11,6 +11,10 @@ const commandTransactions = require('./src/services/commandTransaction');
 const resourceState = require('./src/services/resourceState');
 
 async function main() {
+  if (config.kdoMcp.enabled && config.kdoMcp.configError) {
+    throw new Error(`KDO System Testing MCP bridge is enabled but misconfigured: ${config.kdoMcp.configError}`);
+  }
+
   const app = createApp();
   const server = http.createServer(app);
 
