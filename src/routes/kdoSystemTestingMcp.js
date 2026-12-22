@@ -152,7 +152,10 @@ function requireBridgeReady(req, res, next) {
 }
 
 function resolveTrustedTenant(req, res, next) {
-  const tenantId = config.kdoMcp.tenantMap[req.kdoMcpWorkspaceId];
+  const tenantMap = config.kdoMcp.tenantMap;
+  const tenantId = Object.prototype.hasOwnProperty.call(tenantMap, req.kdoMcpWorkspaceId)
+    ? tenantMap[req.kdoMcpWorkspaceId]
+    : null;
   if (!tenantId) {
     logger.warn('kdo_mcp_tenant_not_configured', {
       requestId: req.requestId,

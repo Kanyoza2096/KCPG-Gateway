@@ -352,6 +352,17 @@ test('an unmapped workspace fails closed without a trusted tenant', async () => 
   assert.equal(upstreamRequests.length, 0);
 });
 
+test('inherited object property names are never treated as tenant mappings', async () => {
+  for (const workspaceId of ['toString', 'constructor', 'hasOwnProperty']) {
+    const res = await post({ jsonrpc: '2.0', id: 1, method: 'ping' }, {
+      tokenOptions: { workspaceId },
+    });
+    assert.equal(res.status, 503, `workspace ${workspaceId} was not rejected`);
+    assert.equal(res.body.error.code, 'KDO_MCP_TENANT_NOT_CONFIGURED');
+    assert.equal(upstreamRequests.length, 0);
+  }
+});
+
 test('a valid request is signed with the exact backend canonical string and forwarded once', async () => {
   const payload = { jsonrpc: '2.0', id: 7, method: 'initialize' };
   const res = await post(payload);
