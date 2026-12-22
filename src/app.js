@@ -43,6 +43,7 @@ function createApp() {
   // parser runs before the router, so malformed or oversized bodies are mapped
   // here instead of falling through to the generic gateway error envelope.
   app.use('/api/v1/system-testing/mcp', (err, _req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
     if (err?.type === 'entity.parse.failed') {
       return res.status(400).json(jsonRpcError(null, -32700, 'parse_error'));
     }
