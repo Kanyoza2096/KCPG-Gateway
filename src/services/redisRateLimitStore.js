@@ -65,6 +65,10 @@ const authStore = new RedisRateLimitStore('kcpg:rl:auth');
 // Read-only inspection reads use a dedicated shared window. The inspection
 // adapter never accepts a process-local fallback for this store.
 const inspectionStore = new RedisRateLimitStore('kcpg:rl:inspection:read');
+// Read-only KDO MCP bridge calls use a dedicated shared window keyed by the
+// authenticated principal and workspace. The bridge never accepts a
+// process-local fallback for this store.
+const kdoMcpStore = new RedisRateLimitStore('kcpg:rl:kdo:mcp');
 
 async function startRateLimitStores() {
   if (!config.isProd) return true;
@@ -72,6 +76,7 @@ async function startRateLimitStores() {
   await commandStore.start();
   await authStore.start();
   await inspectionStore.start();
+  await kdoMcpStore.start();
   return true;
 }
 
@@ -81,6 +86,7 @@ async function stopRateLimitStores() {
     commandStore.shutdown(),
     authStore.shutdown(),
     inspectionStore.shutdown(),
+    kdoMcpStore.shutdown(),
   ]);
 }
 
@@ -89,6 +95,7 @@ module.exports = {
   commandStore,
   authStore,
   inspectionStore,
+  kdoMcpStore,
   startRateLimitStores,
   stopRateLimitStores,
 };

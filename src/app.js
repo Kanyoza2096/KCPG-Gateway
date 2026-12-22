@@ -14,6 +14,7 @@ const { requestOriginGuard } = require('./middleware/originGuard');
 const metrics = require('./services/metrics');
 const routes = require('./routes');
 const logger = require('./utils/logger');
+const { jsonRpcError } = require('./contracts/kdoSystemTestingMcp');
 
 function createApp() {
   const app = express();
@@ -37,6 +38,20 @@ function createApp() {
   // Canonical gateway route composition. No broad Supabase or arbitrary backend
   // proxy is mounted here: every browser API surface must be explicitly allowlisted.
   app.use(routes);
+
+  // Preserve JSON-RPC parse/size semantics for the MCP bridge. The global JSON
+  // parser runs before the router, so malformed or oversized bodies are mapped
+  // here instead of falling through to the generic gateway error envelope.
+  app.use('/api/v1/system-testing/mcp', (err, _req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json(jsonRpcError(null, -32700, 'parse_error'));
+    }
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json(jsonRpcError(null, -32600, 'request_too_large'));
+    }
+    return next(err);
+  });
 
   app.get('/metrics', (req, res) => {
     const expected = config.metrics.scrapeToken;

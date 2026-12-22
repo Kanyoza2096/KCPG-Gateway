@@ -4,6 +4,37 @@ const path = require('path');
 require('dotenv').config({ path: path.resolve(process.cwd(), '.env') });
 
 const { z } = require('zod');
+const { SAFE_WORKSPACE, SAFE_TENANT } = require('../contracts/kdoSystemTestingMcp');
+
+function parseKdoMcpTenantMap(raw) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') {
+    return { map: {}, error: 'tenant_map_not_configured' };
+  }
+
+  let parsedMap;
+  try {
+    parsedMap = JSON.parse(String(raw));
+  } catch {
+    return { map: {}, error: 'tenant_map_invalid_json' };
+  }
+  if (!parsedMap || typeof parsedMap !== 'object' || Array.isArray(parsedMap)) {
+    return { map: {}, error: 'tenant_map_invalid' };
+  }
+
+  const map = {};
+  for (const [rawWorkspaceId, rawTenantId] of Object.entries(parsedMap)) {
+    const workspaceId = String(rawWorkspaceId || '').trim();
+    const tenantId = String(rawTenantId || '').trim();
+    if (workspaceId === 'platform') return { map: {}, error: 'tenant_map_platform_not_allowed' };
+    if (!SAFE_WORKSPACE.test(workspaceId) || !SAFE_TENANT.test(tenantId)) {
+      return { map: {}, error: 'tenant_map_invalid_entry' };
+    }
+    map[workspaceId] = tenantId;
+  }
+
+  if (!Object.keys(map).length) return { map: {}, error: 'tenant_map_not_configured' };
+  return { map, error: null };
+}
 
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3100),
@@ -70,6 +101,22 @@ const schema = z.object({
   INSPECTION_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(4_194_304).default(262_144),
   INSPECTION_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
   INSPECTION_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+
+  // Read-only KDO System Testing MCP bridge. Disabled by default. The backend
+  // MCP token and signing secret are distinct service credentials; never reuse
+  // PYTHON_SERVICE_TOKEN, KCPG_CONTEXT_SIGNING_SECRET or event-signing secrets.
+  KDO_SYSTEM_TESTING_MCP_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'),
+  KDO_SYSTEM_TESTING_MCP_TOKEN: z.string().optional(),
+  KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET: z.string().optional(),
+  // Trusted operator-owned workspace -> tenant map. Tenant is never inferred
+  // from request data. Every enabled workspace must have an explicit entry that
+  // matches the backend KDO_SYSTEM_TESTING_MCP_ACTOR_ROLES binding.
+  KDO_SYSTEM_TESTING_MCP_TENANT_MAP: z.string().optional(),
+  KDO_SYSTEM_TESTING_MCP_UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(10_000),
+  KDO_SYSTEM_TESTING_MCP_MAX_REQUEST_BYTES: z.coerce.number().int().min(1_024).max(262_144).default(65_536),
+  KDO_SYSTEM_TESTING_MCP_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(1_048_576).default(262_144),
+  KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
+  KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -80,6 +127,23 @@ if (!parsed.success) {
 }
 
 const env = parsed.data;
+
+const kdoMcpToken = (env.KDO_SYSTEM_TESTING_MCP_TOKEN || '').trim();
+const kdoMcpSigningSecret = (env.KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET || '').trim();
+const kdoMcpTenantMapResult = parseKdoMcpTenantMap(env.KDO_SYSTEM_TESTING_MCP_TENANT_MAP);
+const kdoMcpConfigErrors = [];
+if (env.KDO_SYSTEM_TESTING_MCP_ENABLED) {
+  if (kdoMcpToken.length < 32) kdoMcpConfigErrors.push('KDO_SYSTEM_TESTING_MCP_TOKEN');
+  if (Buffer.byteLength(kdoMcpSigningSecret, 'utf8') < 32) {
+    kdoMcpConfigErrors.push('KDO_SYSTEM_TESTING_MCP_SIGNING_SECRET');
+  }
+  if (kdoMcpTenantMapResult.error) {
+    kdoMcpConfigErrors.push(`KDO_SYSTEM_TESTING_MCP_TENANT_MAP (${kdoMcpTenantMapResult.error})`);
+  }
+}
+const kdoMcpConfigError = kdoMcpConfigErrors.length
+  ? `missing or invalid: ${kdoMcpConfigErrors.join(', ')}`
+  : null;
 
 const serviceToken = (env.PYTHON_SERVICE_TOKEN || '').trim();
 const masterToken = (env.MASTER_API_TOKEN || '').trim();
@@ -200,4 +264,21 @@ module.exports = {
     rateLimitMax: env.INSPECTION_RATE_LIMIT_MAX,
     rateLimitWindowMs: env.INSPECTION_RATE_LIMIT_WINDOW_MS,
   },
+
+  kdoMcp: {
+    enabled: env.KDO_SYSTEM_TESTING_MCP_ENABLED,
+    ready: env.KDO_SYSTEM_TESTING_MCP_ENABLED && !kdoMcpConfigError,
+    configError: kdoMcpConfigError,
+    token: kdoMcpToken,
+    signingSecret: kdoMcpSigningSecret,
+    tenantMap: Object.freeze({ ...kdoMcpTenantMapResult.map }),
+    upstreamPath: '/api/v1/kdo/system-testing/mcp',
+    upstreamTimeoutMs: env.KDO_SYSTEM_TESTING_MCP_UPSTREAM_TIMEOUT_MS,
+    maxRequestBytes: env.KDO_SYSTEM_TESTING_MCP_MAX_REQUEST_BYTES,
+    maxResponseBytes: env.KDO_SYSTEM_TESTING_MCP_MAX_RESPONSE_BYTES,
+    rateLimitMax: env.KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_MAX,
+    rateLimitWindowMs: env.KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_WINDOW_MS,
+  },
+
+  parseKdoMcpTenantMap,
 };
