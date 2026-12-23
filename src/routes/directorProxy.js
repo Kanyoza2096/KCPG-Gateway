@@ -57,7 +57,187 @@ const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves$`),
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
-  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/collaboration$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/collaboration'use strict';
+
+const express = require('express');
+const axios = require('axios');
+const crypto = require('crypto');
+const config = require('../config');
+const { requireAuth, requireWorkspace } = require('../middleware/auth');
+const { roleAtLeast, hasScopes } = require('../contracts/commands');
+const { ForbiddenError } = require('../utils/errors');
+const logger = require('../utils/logger');
+
+const router = express.Router();
+
+/**
+ * Director Proxy — forwards /director/* to Python backend.
+ * Python mounts Director at /director/*.
+ *
+ * Authorization (defense-in-depth):
+ *   - All methods: requireAuth + requireWorkspace
+ *   - Reads (GET/HEAD): min role viewer + control.read (or *)
+ *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
+ *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
+ */
+// The Director's self-renewal client is a server-to-server caller. Its two
+// exact renewal endpoints authenticate the KCPG service credential and verify
+// the registered public key/one-time DPoP proof in the Python backend. Do not
+// require or synthesize a browser identity for this transport.
+function isDirectorSessionRenewalTransport(req) {
+  const path = normalizeClassificationPath(req.path);
+  return req.method === 'POST' && (
+    path === '/workload/session-renewal-nonce'
+    || path === '/workload/session-renewal'
+  );
+}
+
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireAuth(req, res, next)
+));
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireWorkspace(req, res, next)
+));
+
+// Backend workspace-scoped mission reads. Keep this list exact: an unknown
+// mission subpath must not inherit the privileged signed workspace identity.
+// Source: services/director/api.py and the backend Director workload identity
+// route authority map.
+const SAFE_RESOURCE_ID = '[A-Za-z0-9_-]{1,128}';
+const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
+  /^\/missions$/,
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/control$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/health$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/timeline$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/partial-result$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/recovery$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/cost$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/scope-audit$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
+),
+  // Read-only Skill Ecosystem workspace projections; keep these under mission read scopes.
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/skills/catalog'use strict';
+
+const express = require('express');
+const axios = require('axios');
+const crypto = require('crypto');
+const config = require('../config');
+const { requireAuth, requireWorkspace } = require('../middleware/auth');
+const { roleAtLeast, hasScopes } = require('../contracts/commands');
+const { ForbiddenError } = require('../utils/errors');
+const logger = require('../utils/logger');
+
+const router = express.Router();
+
+/**
+ * Director Proxy — forwards /director/* to Python backend.
+ * Python mounts Director at /director/*.
+ *
+ * Authorization (defense-in-depth):
+ *   - All methods: requireAuth + requireWorkspace
+ *   - Reads (GET/HEAD): min role viewer + control.read (or *)
+ *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
+ *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
+ */
+// The Director's self-renewal client is a server-to-server caller. Its two
+// exact renewal endpoints authenticate the KCPG service credential and verify
+// the registered public key/one-time DPoP proof in the Python backend. Do not
+// require or synthesize a browser identity for this transport.
+function isDirectorSessionRenewalTransport(req) {
+  const path = normalizeClassificationPath(req.path);
+  return req.method === 'POST' && (
+    path === '/workload/session-renewal-nonce'
+    || path === '/workload/session-renewal'
+  );
+}
+
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireAuth(req, res, next)
+));
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireWorkspace(req, res, next)
+));
+
+// Backend workspace-scoped mission reads. Keep this list exact: an unknown
+// mission subpath must not inherit the privileged signed workspace identity.
+// Source: services/director/api.py and the backend Director workload identity
+// route authority map.
+const SAFE_RESOURCE_ID = '[A-Za-z0-9_-]{1,128}';
+const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
+  /^\/missions$/,
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/control$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/health$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/timeline$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/partial-result$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/recovery$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/cost$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/scope-audit$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
+),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/skills/outcomes'use strict';
+
+const express = require('express');
+const axios = require('axios');
+const crypto = require('crypto');
+const config = require('../config');
+const { requireAuth, requireWorkspace } = require('../middleware/auth');
+const { roleAtLeast, hasScopes } = require('../contracts/commands');
+const { ForbiddenError } = require('../utils/errors');
+const logger = require('../utils/logger');
+
+const router = express.Router();
+
+/**
+ * Director Proxy — forwards /director/* to Python backend.
+ * Python mounts Director at /director/*.
+ *
+ * Authorization (defense-in-depth):
+ *   - All methods: requireAuth + requireWorkspace
+ *   - Reads (GET/HEAD): min role viewer + control.read (or *)
+ *   - Workspace mission reads (GET/HEAD): min role viewer + control.read and director.read
+ *   - Mutations (POST/PUT/PATCH/DELETE): min role operator + control.write (or *)
+ */
+// The Director's self-renewal client is a server-to-server caller. Its two
+// exact renewal endpoints authenticate the KCPG service credential and verify
+// the registered public key/one-time DPoP proof in the Python backend. Do not
+// require or synthesize a browser identity for this transport.
+function isDirectorSessionRenewalTransport(req) {
+  const path = normalizeClassificationPath(req.path);
+  return req.method === 'POST' && (
+    path === '/workload/session-renewal-nonce'
+    || path === '/workload/session-renewal'
+  );
+}
+
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireAuth(req, res, next)
+));
+router.use((req, res, next) => (
+  isDirectorSessionRenewalTransport(req) ? next() : requireWorkspace(req, res, next)
+));
+
+// Backend workspace-scoped mission reads. Keep this list exact: an unknown
+// mission subpath must not inherit the privileged signed workspace identity.
+// Source: services/director/api.py and the backend Director workload identity
+// route authority map.
+const SAFE_RESOURCE_ID = '[A-Za-z0-9_-]{1,128}';
+const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
+  /^\/missions$/,
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/control$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/health$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/timeline$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/partial-result$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/recovery$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/cost$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/scope-audit$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
+),
 ]);
 
 function isWorkspaceMissionReadPath(path) {
