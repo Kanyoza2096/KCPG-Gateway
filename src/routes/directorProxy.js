@@ -58,6 +58,9 @@ const WORKSPACE_MISSION_READ_PATTERNS = Object.freeze([
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/worker-waves/${SAFE_RESOURCE_ID}$`),
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/tasks/${SAFE_RESOURCE_ID}/evidence$`),
   new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/collaboration$`),
+  // Read-only Skill Ecosystem workspace projections; keep these under mission read scopes.
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/skills/catalog$`),
+  new RegExp(`^/missions/${SAFE_RESOURCE_ID}/orchestration/skills/outcomes$`),
 ]);
 
 function isWorkspaceMissionReadPath(path) {
