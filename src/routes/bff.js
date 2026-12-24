@@ -139,6 +139,10 @@ router.all('/*', async (req, res, next) => {
     // workspace identity, not merely the Gateway's machine credential.
     const isRegistryReadDiagnostic = req.method === 'GET'
       && /^\/runtime\/convergence\/workspace\/[^/]+\/registry-read-check$/.test(targetPath);
+    // This synthetic AI diagnostic is read-only, but its backend gate requires
+    // a verified human workspace-admin context rather than the Gateway service identity.
+    const isAIProviderVerification = req.method === 'POST'
+      && targetPath === '/ai/provider-verification/run';
     const query = { ...req.query };
     delete query.token;
     delete query.secret;
@@ -162,7 +166,7 @@ router.all('/*', async (req, res, next) => {
     const hasHumanPrincipal = req.user?.principalType === 'human';
     const hasActorSubject = Boolean(req.user?.sub);
     const hasSelectedWorkspace = Boolean(workspaceId);
-    const gatewayContext = (isWebsiteIntegrationRoute || isKnowledgeEvidenceReviewMutation || isAdminKnowledgeReview || isEngineeringWorkerCredentialMutation || isRegistryReadDiagnostic) && hasHumanPrincipal && hasActorSubject && hasSelectedWorkspace ? {
+    const gatewayContext = (isWebsiteIntegrationRoute || isKnowledgeEvidenceReviewMutation || isAdminKnowledgeReview || isEngineeringWorkerCredentialMutation || isRegistryReadDiagnostic || isAIProviderVerification) && hasHumanPrincipal && hasActorSubject && hasSelectedWorkspace ? {
       actorId: req.user.sub,
       actorRole: req.user.role,
       ...(isEngineeringWorkerCredentialMutation ? { platformRole: req.user?.platformRole || '' } : {}),
