@@ -187,6 +187,10 @@ router.all('/*', async (req, res, next) => {
     }
 
     const result = await pythonClient.callPython({
+      // Provider verification has a bounded 52-second backend deadline; allow
+      // transport overhead without changing the default 30-second budget for
+      // every other BFF route.
+      timeout: isAIProviderVerification ? 60_000 : undefined,
       method: req.method,
       path: `/api/v1${targetPath}`,
       body,
