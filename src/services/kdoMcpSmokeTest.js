@@ -19,6 +19,32 @@ const SMOKE_CLIENT = Object.freeze({
   version: config.version,
 });
 
+// Recognized health statuses. A tool result that yields no recognizable status
+// is a smoke failure, never a silent success.
+const HEALTH_STATUSES = Object.freeze(new Set([
+  'ok',
+  'healthy',
+  'up',
+  'pass',
+  'passing',
+  'ready',
+  'degraded',
+  'warn',
+  'warning',
+  'starting',
+  'initializing',
+  'unknown',
+  'error',
+  'failed',
+  'fail',
+  'down',
+  'unavailable',
+  'unhealthy',
+  'critical',
+  'not_ready',
+  'notready',
+]));
+
 // Stable, non-sensitive failure reasons. The gateway never echoes upstream
 // messages, bodies, headers or identifiers other than these codes.
 const REASON = Object.freeze({
@@ -30,6 +56,11 @@ const REASON = Object.freeze({
   JSONRPC_ERROR: 'jsonrpc_error',
   INVALID_RESULT: 'invalid_result',
   TOOL_REPORTED_ERROR: 'tool_reported_error',
+  PROTOCOL_VERSION_MISSING: 'protocol_version_missing',
+  PROTOCOL_VERSION_MISMATCH: 'protocol_version_mismatch',
+  HEALTH_TOOL_NOT_ADVERTISED: 'health_tool_not_advertised',
+  HEALTH_STATUS_MISSING: 'health_status_missing',
+  HEALTH_STATUS_UNRECOGNIZED: 'health_status_unrecognized',
 });
 
 function safeText(value, max = 120) {
@@ -112,18 +143,56 @@ async function runInitialize(context) {
   const classified = classifyOutcome(outcome);
   const latencyMs = Date.now() - started;
   if (!classified.ok) {
-    return { ok: false, reason: classified.reason, errorCode: classified.errorCode, latencyMs, protocolVersion: null };
+    return {
+      ok: false,
+      reason: classified.reason,
+      errorCode: classified.errorCode,
+      latencyMs,
+      protocolVersion: null,
+      expectedProtocolVersion: MCP_PROTOCOL_VERSION,
+    };
   }
   const result = classified.payload.result;
   if (!result || typeof result !== 'object') {
-    return { ok: false, reason: REASON.INVALID_RESULT, errorCode: null, latencyMs, protocolVersion: null };
+    return {
+      ok: false,
+      reason: REASON.INVALID_RESULT,
+      errorCode: null,
+      latencyMs,
+      protocolVersion: null,
+      expectedProtocolVersion: MCP_PROTOCOL_VERSION,
+    };
   }
+
+  const observed = safeText(result.protocolVersion, 64);
+  if (!observed) {
+    return {
+      ok: false,
+      reason: REASON.PROTOCOL_VERSION_MISSING,
+      errorCode: null,
+      latencyMs,
+      protocolVersion: null,
+      expectedProtocolVersion: MCP_PROTOCOL_VERSION,
+    };
+  }
+  if (observed !== MCP_PROTOCOL_VERSION) {
+    return {
+      ok: false,
+      reason: REASON.PROTOCOL_VERSION_MISMATCH,
+      errorCode: null,
+      latencyMs,
+      protocolVersion: observed,
+      expectedProtocolVersion: MCP_PROTOCOL_VERSION,
+    };
+  }
+
   return {
     ok: true,
     reason: null,
     errorCode: null,
     latencyMs,
-    protocolVersion: safeText(result.protocolVersion, 64),
+    protocolVersion: observed,
+    expectedProtocolVersion: MCP_PROTOCOL_VERSION,
   };
 }
 
@@ -154,6 +223,19 @@ async function runToolsList(context) {
   const tools = filtered.payload.result.tools
     .map((tool) => tool && tool.name)
     .filter((name) => typeof name === 'string' && READ_ONLY_TOOL_SET.has(name));
+  const excludedFiltered = advertised.filter((name) => !READ_ONLY_TOOL_SET.has(name)).length;
+
+  if (!tools.includes(HEALTH_TOOL)) {
+    return {
+      ok: false,
+      reason: REASON.HEALTH_TOOL_NOT_ADVERTISED,
+      errorCode: null,
+      latencyMs,
+      toolCount: tools.length,
+      tools,
+      excludedFiltered,
+    };
+  }
 
   return {
     ok: true,
@@ -162,7 +244,7 @@ async function runToolsList(context) {
     latencyMs,
     toolCount: tools.length,
     tools,
-    excludedFiltered: advertised.filter((name) => !READ_ONLY_TOOL_SET.has(name)).length,
+    excludedFiltered,
   };
 }
 
@@ -211,12 +293,35 @@ async function runHealthCall(context) {
     return { ok: false, reason: REASON.TOOL_REPORTED_ERROR, errorCode: null, latencyMs, status: null, reasonDetail: null };
   }
   const health = extractHealth(result);
+  const observedStatus = typeof health.status === 'string'
+    ? health.status.trim().toLowerCase()
+    : null;
+  if (!observedStatus) {
+    return {
+      ok: false,
+      reason: REASON.HEALTH_STATUS_MISSING,
+      errorCode: null,
+      latencyMs,
+      status: null,
+      reasonDetail: health.reason,
+    };
+  }
+  if (!HEALTH_STATUSES.has(observedStatus)) {
+    return {
+      ok: false,
+      reason: REASON.HEALTH_STATUS_UNRECOGNIZED,
+      errorCode: null,
+      latencyMs,
+      status: observedStatus,
+      reasonDetail: health.reason,
+    };
+  }
   return {
     ok: true,
     reason: null,
     errorCode: null,
     latencyMs,
-    status: health.status,
+    status: observedStatus,
     reasonDetail: health.reason,
   };
 }
@@ -237,7 +342,8 @@ async function runKdoMcpSmoke({ tenantId, workspaceId, actorId, requestId }) {
 
   return {
     ok: initialize.ok && toolsList.ok && health.ok,
-    protocolVersion: initialize.protocolVersion || null,
+    protocolVersion: initialize.ok ? initialize.protocolVersion : null,
+    expectedProtocolVersion: MCP_PROTOCOL_VERSION,
     toolCount: toolsList.toolCount,
     tools: toolsList.tools,
     health: { status: health.status, reason: health.reasonDetail },

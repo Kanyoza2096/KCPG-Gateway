@@ -36,9 +36,21 @@ function applySmokeHeaders(res) {
   appendVary(res, ['Authorization', 'Cookie']);
 }
 
+function hasSuppliedBody(req) {
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > 0) return true;
+
+  const body = req.body;
+  if (body === undefined || body === null) return false;
+  // Any parsed array (including []), primitive or non-empty object is a
+  // supplied body. A bodyless request is represented as an empty plain object.
+  if (Array.isArray(body)) return true;
+  if (typeof body !== 'object') return true;
+  return Object.keys(body).length > 0;
+}
+
 function rejectRequestBody(req, res, next) {
-  if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-    && Object.keys(req.body).length) {
+  if (hasSuppliedBody(req)) {
     return writeMcpError(res, 400, 'KDO_MCP_SMOKE_BODY_NOT_ACCEPTED', 'The KDO MCP smoke test does not accept a request body');
   }
   return next();
@@ -109,6 +121,7 @@ router.post('/', async (req, res) => {
     readOnly: true,
     workspaceId,
     protocolVersion: report.protocolVersion,
+    expectedProtocolVersion: report.expectedProtocolVersion,
     toolCount: report.toolCount,
     tools: report.tools,
     health: report.health,

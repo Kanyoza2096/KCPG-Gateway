@@ -25,6 +25,11 @@ process.env.KDO_SYSTEM_TESTING_MCP_TENANT_MAP = JSON.stringify({
   'ws-json-error': 'tenant-json-error',
   'ws-badjson': 'tenant-badjson',
   'ws-unsafe': 'tenant-unsafe',
+  'ws-no-version': 'tenant-no-version',
+  'ws-bad-version': 'tenant-bad-version',
+  'ws-empty-health': 'tenant-empty-health',
+  'ws-no-health-tool': 'tenant-no-health-tool',
+  'ws-weird-health': 'tenant-weird-health',
 });
 process.env.KDO_SYSTEM_TESTING_MCP_UPSTREAM_TIMEOUT_MS = '300';
 process.env.KDO_SYSTEM_TESTING_MCP_MAX_REQUEST_BYTES = '4096';
@@ -175,6 +180,46 @@ test.before(async () => {
         });
       }
 
+      if (workspaceId === 'ws-no-version' && payload?.method === 'initialize') {
+        return writeJson(res, 200, {
+          jsonrpc: '2.0',
+          id: payload.id ?? null,
+          result: { capabilities: {}, serverInfo: { name: 'kdo-system-testing' } },
+        });
+      }
+
+      if (workspaceId === 'ws-bad-version' && payload?.method === 'initialize') {
+        return writeJson(res, 200, {
+          jsonrpc: '2.0',
+          id: payload.id ?? null,
+          result: { protocolVersion: '1999-01-01', capabilities: {} },
+        });
+      }
+
+      if (workspaceId === 'ws-empty-health' && payload?.method === 'tools/call') {
+        return writeJson(res, 200, { jsonrpc: '2.0', id: payload.id ?? null, result: {} });
+      }
+
+      if (workspaceId === 'ws-weird-health' && payload?.method === 'tools/call') {
+        return writeJson(res, 200, {
+          jsonrpc: '2.0',
+          id: payload.id ?? null,
+          result: { structuredContent: { status: 'screaming' }, isError: false },
+        });
+      }
+
+      if (workspaceId === 'ws-no-health-tool' && payload?.method === 'tools/list') {
+        return writeJson(res, 200, {
+          jsonrpc: '2.0',
+          id: payload.id ?? null,
+          result: {
+            tools: READ_ONLY_TOOLS
+              .filter((name) => name !== 'kdo_testing_health')
+              .map((name) => ({ name, inputSchema: { type: 'object' } })),
+          },
+        });
+      }
+
       if (payload?.method === 'initialize') {
         return writeJson(res, 200, {
           jsonrpc: '2.0',
@@ -288,6 +333,7 @@ test('successful handshake exercises initialize, tools/list and the read-only he
   assert.equal(res.body.readOnly, true);
   assert.equal(res.body.workspaceId, 'ws-a');
   assert.equal(res.body.protocolVersion, '2025-06-18');
+  assert.equal(res.body.expectedProtocolVersion, '2025-06-18');
   assert.deepEqual(res.body.tools, READ_ONLY_TOOLS);
   assert.equal(res.body.toolCount, READ_ONLY_TOOLS.length);
   assert.deepEqual(res.body.health, { status: 'ok', reason: 'healthy' });
@@ -492,4 +538,78 @@ test('an unmatched smoke subpath cannot fall through to the system-testing BFF',
   assert.equal(res.status, 404);
   assert.equal(res.body.error.code, 'KDO_MCP_SMOKE_ROUTE_NOT_FOUND');
   assert.equal(upstreamRequests.length, 0);
+});
+
+test('any supplied request body is rejected while a bodyless request is preserved', async () => {
+  const cases = [
+    { name: 'empty array', body: '[]', contentType: 'application/json' },
+    { name: 'non-empty array', body: '[1]', contentType: 'application/json' },
+    { name: 'empty object', body: '{}', contentType: 'application/json' },
+    { name: 'non-empty object', body: '{"x":1}', contentType: 'application/json' },
+    { name: 'json string primitive', body: '"hello"', contentType: 'application/json' },
+    { name: 'json number primitive', body: '123', contentType: 'application/json' },
+    { name: 'plain text body', body: 'hello', contentType: 'text/plain' },
+  ];
+
+  for (const item of cases) {
+    const res = await post({ body: item.body, headers: { 'content-type': item.contentType } });
+    assert.equal(res.status, 400, `${item.name} was not rejected`);
+    assert.equal(upstreamRequests.length, 0, `${item.name} reached upstream`);
+  }
+
+  upstreamRequests.length = 0;
+  const bodyless = await post();
+  assert.equal(bodyless.status, 200);
+  assert.equal(bodyless.body.ok, true);
+  assert.equal(upstreamRequests.length, 3);
+});
+
+test('initialize requires the exact expected protocol version', async () => {
+  const missing = await post({ tokenOptions: { workspaceId: 'ws-no-version' } });
+  assert.equal(missing.status, 200);
+  assert.equal(missing.body.ok, false);
+  assert.equal(missing.body.steps.initialize.ok, false);
+  assert.equal(missing.body.steps.initialize.reason, 'protocol_version_missing');
+  assert.equal(missing.body.protocolVersion, null);
+  // The other two steps still succeed; failure is isolated to initialize.
+  assert.equal(missing.body.steps.toolsList.ok, true);
+  assert.equal(missing.body.steps.health.ok, true);
+
+  const mismatch = await post({ tokenOptions: { workspaceId: 'ws-bad-version' } });
+  assert.equal(mismatch.status, 200);
+  assert.equal(mismatch.body.ok, false);
+  assert.equal(mismatch.body.steps.initialize.ok, false);
+  assert.equal(mismatch.body.steps.initialize.reason, 'protocol_version_mismatch');
+  assert.equal(mismatch.body.steps.initialize.protocolVersion, '1999-01-01');
+  assert.equal(mismatch.body.expectedProtocolVersion, '2025-06-18');
+  assert.equal(mismatch.body.protocolVersion, null);
+});
+
+test('the health call requires a recognized non-empty status to count as success', async () => {
+  const empty = await post({ tokenOptions: { workspaceId: 'ws-empty-health' } });
+  assert.equal(empty.status, 200);
+  assert.equal(empty.body.ok, false);
+  assert.equal(empty.body.steps.health.ok, false);
+  assert.equal(empty.body.steps.health.reason, 'health_status_missing');
+  assert.deepEqual(empty.body.health, { status: null, reason: null });
+  assert.equal(empty.body.steps.initialize.ok, true);
+  assert.equal(empty.body.steps.toolsList.ok, true);
+
+  const unrecognized = await post({ tokenOptions: { workspaceId: 'ws-weird-health' } });
+  assert.equal(unrecognized.status, 200);
+  assert.equal(unrecognized.body.ok, false);
+  assert.equal(unrecognized.body.steps.health.ok, false);
+  assert.equal(unrecognized.body.steps.health.reason, 'health_status_unrecognized');
+  assert.deepEqual(unrecognized.body.health, { status: 'screaming', reason: null });
+});
+
+test('tools/list must advertise the read-only health tool', async () => {
+  const res = await post({ tokenOptions: { workspaceId: 'ws-no-health-tool' } });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.ok, false);
+  assert.equal(res.body.steps.toolsList.ok, false);
+  assert.equal(res.body.steps.toolsList.reason, 'health_tool_not_advertised');
+  assert.equal(res.body.tools.includes('kdo_testing_health'), false);
+  assert.equal(res.body.steps.initialize.ok, true);
+  assert.equal(res.body.steps.health.ok, true);
 });

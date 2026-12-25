@@ -98,7 +98,18 @@ read-only tools are visible, and `enqueue_run`, `execute_run`, `recover`,
 `certify` and `integration_probes` can never be reached.
 
 If `tools/list` advertises excluded or unknown tools, the gateway filters them
-out and reports only the count that was filtered.
+out and reports only the count that was filtered. The filtered list must still
+contain `kdo_testing_health`; otherwise the step fails with
+`health_tool_not_advertised`.
+
+The handshake is only a success when the backend returns the exact expected
+protocol version (`2025-06-18`). A missing version fails with
+`protocol_version_missing`; a different version fails with
+`protocol_version_mismatch`. The health call is only a success when the tool
+result contains a recognized, non-empty health status. An empty result fails
+with `health_status_missing`; an unknown status fails with
+`health_status_unrecognized`. A smoke run can never report `ok: true` while any
+step is unresolved.
 
 ## Sanitized response
 
@@ -112,6 +123,7 @@ error:
   "readOnly": true,
   "workspaceId": "ws-a",
   "protocolVersion": "2025-06-18",
+  "expectedProtocolVersion": "2025-06-18",
   "toolCount": 12,
   "tools": [
     "kdo_testing_catalog",
@@ -120,7 +132,7 @@ error:
   ],
   "health": { "status": "ok", "reason": "healthy" },
   "steps": {
-    "initialize": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 21, "protocolVersion": "2025-06-18" },
+    "initialize": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 21, "protocolVersion": "2025-06-18", "expectedProtocolVersion": "2025-06-18" },
     "toolsList": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 14, "toolCount": 12, "tools": ["..."], "excludedFiltered": 5 },
     "health": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 17, "status": "ok", "reasonDetail": "healthy" }
   },
@@ -151,10 +163,15 @@ status and a `{ error: { code, message } }` body:
 | Body or caller identity supplied | 400 / 403 | `KDO_MCP_SMOKE_BODY_NOT_ACCEPTED` / `FORBIDDEN` |
 | Non-POST method | 405 | `KDO_MCP_SMOKE_METHOD_NOT_ALLOWED` |
 
+A request body is any supplied content, not just a non-empty object: a parsed
+array (including `[]`), a primitive, a non-empty object or any non-zero body
+bytes are all rejected. A bodyless request (no bytes) is the only accepted
+form.
+
 Backend-level failures return HTTP `200` with `ok: false` and stable, sanitized
 step reasons:
 
-| Upstream condition | Step reason |
+| Condition | Step reason |
 |---|---|
 | Backend rejected gateway identity (401/403) | `upstream_auth_rejected` |
 | Backend route missing (404) | `backend_unavailable` |
@@ -162,6 +179,12 @@ step reasons:
 | Non-JSON or malformed response | `upstream_schema_invalid` |
 | JSON-RPC error | `jsonrpc_error` (numeric `errorCode` only) |
 | Timeout / connection failure | `KDO_MCP_UPSTREAM_TIMEOUT` / `KDO_MCP_UPSTREAM_UNAVAILABLE` |
+| `initialize` result has no valid protocol version | `protocol_version_missing` |
+| `initialize` reports a version other than `2025-06-18` | `protocol_version_mismatch` |
+| `tools/list` does not advertise `kdo_testing_health` | `health_tool_not_advertised` |
+| Health result has no status | `health_status_missing` |
+| Health status is not a recognized value | `health_status_unrecognized` |
+| Health tool reports `isError: true` | `tool_reported_error` |
 
 ## Limits
 
@@ -188,6 +211,9 @@ node --test tests/contracts/kdo-system-testing-mcp-contract.test.js
 
 The tests cover a successful handshake over the signed path, missing
 authentication, missing workspace, missing tenant mapping, caller-supplied
-identity rejection, invalid upstream authentication, backend timeout, JSON-RPC
-errors, non-JSON responses, fail-closed rate limiting, POST-only handling, fresh
-nonces, allowlist filtering and absence of secret leakage.
+identity rejection, any supplied request body (arrays, primitives, objects and
+text), invalid upstream authentication, backend timeout, JSON-RPC errors,
+non-JSON responses, a missing or mismatched protocol version, a missing health
+tool advertisement, a missing or unrecognized health status, fail-closed rate
+limiting, POST-only handling, fresh nonces, allowlist filtering and absence of
+secret leakage.
