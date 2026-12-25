@@ -81,7 +81,9 @@ async function startRateLimitStores() {
   await authStore.start();
   await inspectionStore.start();
   await kdoMcpStore.start();
-  await directorMcpStore.start();
+  // Dormant by default: no dedicated connection unless the bridge is enabled.
+  // When enabled, a failure to become ready still fails startup (fail-closed).
+  if (config.directorMcp.enabled) await directorMcpStore.start();
   return true;
 }
 
