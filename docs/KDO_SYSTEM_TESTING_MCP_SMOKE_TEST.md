@@ -33,9 +33,12 @@ route:
 
 - `requireAuth` verifies the KCPG Bearer JWT or the gateway session cookie.
 - `requireWorkspace` resolves the server-authorized active workspace.
-- The principal must be at least `viewer` with the `control.read` scope. The
-  intended caller is a workspace operator/admin; owners and administrators pass
-  because they already satisfy this gate. No role is elevated.
+- The principal must have the canonical `operator` or `admin` workspace role
+  (owner is above admin and also passes). A viewer-only session is denied.
+  Machine/species roles are excluded by the canonical role model. The
+  `control.read` scope is still required. No role is elevated and no scope is
+  added. The production read-only bridge remains viewer-accessible; only this
+  operator diagnostic is narrower.
 - The `platform` workspace is rejected.
 - The actor is the verified KCPG `sub`. The workspace is the verified active
   workspace. The tenant is resolved only from the operator-owned
@@ -52,8 +55,8 @@ The backend identity is always forced to role `viewer` and scope
 
 The Command Center exchanges its browser session for a KCPG JWT through the
 canonical identity exchange. Use that JWT as a Bearer token. The JWT must carry
-a `workspace_id` claim, a `viewer` (or higher) role and the `control.read`
-scope. Server-to-server calls must not send an `Origin` header.
+a `workspace_id` claim, an `operator` or `admin` (or owner) role and the
+`control.read` scope. Server-to-server calls must not send an `Origin` header.
 
 ```bash
 # KCPG_JWT is the session minted by the canonical identity exchange.
@@ -197,6 +200,7 @@ status and a `{ error: { code, message } }` body:
 |---|---|---|
 | Missing or invalid session | 401 | `UNAUTHORIZED` |
 | No active workspace / workspace denied | 403 | `FORBIDDEN` |
+| Viewer-only session (operator/admin required) | 403 | `FORBIDDEN` |
 | Bridge not activated | 503 | `KDO_MCP_NOT_ACTIVATED` |
 | Bridge enabled but unconfigured | 503 | `KDO_MCP_NOT_CONFIGURED` |
 | Workspace has no trusted tenant | 503 | `KDO_MCP_TENANT_NOT_CONFIGURED` |
@@ -251,7 +255,8 @@ node --test tests/security/kdo-system-testing-mcp-gateway.test.js
 node --test tests/contracts/kdo-system-testing-mcp-contract.test.js
 ```
 
-The tests cover a successful handshake over the signed path, missing
+The tests cover a successful handshake over the signed path, the operator/admin
+role gate (viewer-only denied, operator/admin/owner pass), missing
 authentication, missing workspace, missing tenant mapping, caller-supplied
 identity rejection, any supplied request body (arrays, primitives, objects,
 text, chunked requests without Content-Length), invalid upstream

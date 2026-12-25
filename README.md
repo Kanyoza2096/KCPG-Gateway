@@ -63,10 +63,12 @@ token, signing secret and actor registry are provisioned. It is not a generic
 MCP proxy and exposes no mutation, probe, shell or publishing tool.
 
 The operator smoke test at `POST /api/v1/system-testing/mcp-smoke` reuses the
-same guard chain and the same signed forwarding function as the bridge. It
-makes exactly three read-only calls (`initialize`, `tools/list`,
-`tools/call kdo_testing_health`), returns only sanitized results, and never runs
-automatically. See `docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`.
+same guard chain and the same signed forwarding function as the bridge, but
+requires the canonical `operator` or `admin` workspace role (viewer-only is
+denied; owner also passes). It makes exactly three read-only calls
+(`initialize`, `tools/list`, `tools/call kdo_testing_health`), returns only
+sanitized results, and never runs automatically. See
+`docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`.
 
 The inspection adapter is a GET-only, workspace-scoped read surface. It is
 mounted before the generic BFF, requires a human session and an active

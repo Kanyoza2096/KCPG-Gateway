@@ -5,7 +5,7 @@ const { requireAuth, requireWorkspace } = require('../middleware/auth');
 const logger = require('../utils/logger');
 const {
   rejectCallerAuthority,
-  requireReadOnlyMcpSession,
+  requireOperatorMcpSession,
   requireBridgeReady,
   enforceKdoMcpRateLimit,
   resolveTrustedTenant,
@@ -77,7 +77,7 @@ router.use((req, res, next) => {
 router.use(rejectCallerAuthority);
 router.use(requireAuth);
 router.use(requireWorkspace);
-router.use(requireReadOnlyMcpSession);
+router.use(requireOperatorMcpSession);
 router.use(requireBridgeReady);
 router.use(enforceKdoMcpRateLimit);
 router.use(resolveTrustedTenant);

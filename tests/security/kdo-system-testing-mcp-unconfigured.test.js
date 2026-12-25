@@ -58,11 +58,11 @@ test.after(async () => {
   if (gatewayServer) await new Promise((resolve) => gatewayServer.close(resolve));
 });
 
-function token() {
+function token(role = 'operator') {
   return jwt.sign({
     sub: 'actor-a',
     email: 'actor@example.test',
-    role: 'viewer',
+    role,
     principal_type: 'human',
     workspace_id: 'ws-a',
   }, config.auth.jwtSecret, { algorithm: 'HS256', audience: config.auth.audience });
@@ -78,7 +78,7 @@ test('an enabled but unconfigured bridge reports a sanitized 503 and names only 
   const res = await request(gatewayPort, {
     headers: {
       'content-type': 'application/json',
-      authorization: `Bearer ${token()}`,
+      authorization: `Bearer ${token('viewer')}`,
     },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
   });

@@ -316,7 +316,7 @@ test.beforeEach(() => {
 });
 
 function token({
-  role = 'viewer',
+  role = 'operator',
   workspaceId = 'ws-a',
   sub = 'actor-a',
   principalType = 'human',
@@ -442,6 +442,32 @@ test('each smoke call uses a fresh nonce and signature', async () => {
   assert.equal(nonces.size, 3);
   assert.equal(signatures.size, 3);
   for (const nonce of nonces) assert.match(nonce, /^[0-9a-f]{64}$/);
+});
+
+test('the smoke test requires an operator or admin role, not a read-only viewer', async () => {
+  const viewer = await post({ tokenOptions: { role: 'viewer' } });
+  assert.equal(viewer.status, 403);
+  assert.equal(viewer.body.error.code, 'FORBIDDEN');
+  assert.equal(upstreamRequests.length, 0);
+
+  // Machine/species roles are not human workspace operators or admins.
+  const machine = await post({ tokenOptions: { role: 'species' } });
+  assert.equal(machine.status, 403);
+  assert.equal(machine.body.error.code, 'FORBIDDEN');
+  assert.equal(upstreamRequests.length, 0);
+
+  const operator = await post({ tokenOptions: { role: 'operator' } });
+  assert.equal(operator.status, 200);
+  assert.equal(operator.body.ok, true);
+
+  const admin = await post({ tokenOptions: { role: 'admin' } });
+  assert.equal(admin.status, 200);
+  assert.equal(admin.body.ok, true);
+
+  // Owner is above admin in the canonical hierarchy and also passes.
+  const owner = await post({ tokenOptions: { role: 'owner' } });
+  assert.equal(owner.status, 200);
+  assert.equal(owner.body.ok, true);
 });
 
 test('missing authentication is rejected before any upstream call', async () => {

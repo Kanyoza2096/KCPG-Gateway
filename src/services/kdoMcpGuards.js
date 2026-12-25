@@ -80,32 +80,43 @@ function rejectCallerAuthority(req, _res, next) {
   }
 }
 
-function requireReadOnlyMcpSession(req, _res, next) {
-  try {
-    const user = req.user;
-    if (!user || !user.sub) throw new ForbiddenError('An authenticated MCP session is required');
-    if (!roleAtLeast(user.role, 'viewer')) throw new ForbiddenError('A workspace role is required');
-    if (!hasScopes(user, ['control.read'])) {
-      throw new ForbiddenError('The MCP bridge requires the control.read scope');
+function buildRequireMcpSession(minRole, roleMessage) {
+  return function requireMcpSession(req, _res, next) {
+    try {
+      const user = req.user;
+      if (!user || !user.sub) throw new ForbiddenError('An authenticated MCP session is required');
+      if (!roleAtLeast(user.role, minRole)) throw new ForbiddenError(roleMessage);
+      if (!hasScopes(user, ['control.read'])) {
+        throw new ForbiddenError('The MCP bridge requires the control.read scope');
+      }
+
+      const workspaceId = String(req.workspaceId || '').trim();
+      if (!workspaceId) throw new ForbiddenError('An active workspace is required');
+      if (workspaceId === 'platform') throw new ForbiddenError('Platform scope is not exposed by the MCP bridge');
+      if (!SAFE_WORKSPACE.test(workspaceId)) throw new ForbiddenError('The workspace identifier is invalid');
+
+      const actorId = String(user.sub).trim();
+      if (!SAFE_ACTOR.test(actorId) || hasCanonicalSeparator(actorId)) {
+        throw new ForbiddenError('The authenticated actor identifier is invalid');
+      }
+
+      req.kdoMcpActorId = actorId;
+      req.kdoMcpWorkspaceId = workspaceId;
+      return next();
+    } catch (err) {
+      return next(err);
     }
-
-    const workspaceId = String(req.workspaceId || '').trim();
-    if (!workspaceId) throw new ForbiddenError('An active workspace is required');
-    if (workspaceId === 'platform') throw new ForbiddenError('Platform scope is not exposed by the MCP bridge');
-    if (!SAFE_WORKSPACE.test(workspaceId)) throw new ForbiddenError('The workspace identifier is invalid');
-
-    const actorId = String(user.sub).trim();
-    if (!SAFE_ACTOR.test(actorId) || hasCanonicalSeparator(actorId)) {
-      throw new ForbiddenError('The authenticated actor identifier is invalid');
-    }
-
-    req.kdoMcpActorId = actorId;
-    req.kdoMcpWorkspaceId = workspaceId;
-    return next();
-  } catch (err) {
-    return next(err);
-  }
+  };
 }
+
+// The bridge itself is read-only and available to any workspace viewer with
+// control.read. The operator smoke test is deliberately narrower because it is
+// an operator/admin diagnostic. `roleAtLeast` excludes machine/species roles.
+const requireReadOnlyMcpSession = buildRequireMcpSession('viewer', 'A workspace role is required');
+const requireOperatorMcpSession = buildRequireMcpSession(
+  'operator',
+  'The KDO MCP smoke test requires an operator or admin workspace role'
+);
 
 function requireBridgeReady(req, res, next) {
   if (!config.kdoMcp.enabled) {
@@ -172,6 +183,7 @@ module.exports = {
   writeMcpError,
   rejectCallerAuthority,
   requireReadOnlyMcpSession,
+  requireOperatorMcpSession,
   requireBridgeReady,
   enforceKdoMcpRateLimit,
   lookupTrustedTenant,
