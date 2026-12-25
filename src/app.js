@@ -53,6 +53,18 @@ function createApp() {
     return next(err);
   });
 
+  // Same JSON-RPC semantics for the read-only Director MCP bridge.
+  app.use('/api/v1/director/mcp', (err, _req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json(jsonRpcError(null, -32700, 'parse_error'));
+    }
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json(jsonRpcError(null, -32600, 'request_too_large'));
+    }
+    return next(err);
+  });
+
   app.get('/metrics', (req, res) => {
     const expected = config.metrics.scrapeToken;
     if (expected && req.headers.authorization !== `Bearer ${expected}`) {

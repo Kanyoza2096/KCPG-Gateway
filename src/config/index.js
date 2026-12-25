@@ -36,6 +36,10 @@ function parseKdoMcpTenantMap(raw) {
   return { map, error: null };
 }
 
+// Same rules as the System Testing tenant map: explicit operator entries only,
+// no `platform` scope, and no inherited object properties.
+const parseDirectorMcpWorkspaceMap = parseKdoMcpTenantMap;
+
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3100),
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
@@ -117,6 +121,22 @@ const schema = z.object({
   KDO_SYSTEM_TESTING_MCP_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(1_048_576).default(262_144),
   KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
   KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+
+  // Read-only Director MCP bridge. Disabled by default. The transport bearer
+  // token is a dedicated service credential shared only with the backend
+  // adapter. The signed identity envelope reuses the existing
+  // KCPG_CONTEXT_SIGNING_SECRET that the backend already verifies; this bridge
+  // introduces no new signing key.
+  KDO_DIRECTOR_MCP_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'),
+  KDO_DIRECTOR_MCP_TOKEN: z.string().optional(),
+  // Operator-owned workspace -> tenant allowlist. Tenant is never inferred from
+  // request data, and it must match the backend KDO_DIRECTOR_MCP_WORKSPACES map.
+  KDO_DIRECTOR_MCP_WORKSPACES: z.string().optional(),
+  KDO_DIRECTOR_MCP_UPSTREAM_TIMEOUT_MS: z.coerce.number().int().min(100).max(30_000).default(15_000),
+  KDO_DIRECTOR_MCP_MAX_REQUEST_BYTES: z.coerce.number().int().min(1_024).max(131_072).default(65_536),
+  KDO_DIRECTOR_MCP_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(1_048_576).default(262_144),
+  KDO_DIRECTOR_MCP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
+  KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -143,6 +163,23 @@ if (env.KDO_SYSTEM_TESTING_MCP_ENABLED) {
 }
 const kdoMcpConfigError = kdoMcpConfigErrors.length
   ? `missing or invalid: ${kdoMcpConfigErrors.join(', ')}`
+  : null;
+
+const directorMcpToken = (env.KDO_DIRECTOR_MCP_TOKEN || '').trim();
+const directorMcpWorkspaceMapResult = parseDirectorMcpWorkspaceMap(env.KDO_DIRECTOR_MCP_WORKSPACES);
+const directorContextSigningSecret = (env.KCPG_CONTEXT_SIGNING_SECRET || '').trim();
+const directorMcpConfigErrors = [];
+if (env.KDO_DIRECTOR_MCP_ENABLED) {
+  if (directorMcpToken.length < 32) directorMcpConfigErrors.push('KDO_DIRECTOR_MCP_TOKEN');
+  if (Buffer.byteLength(directorContextSigningSecret, 'utf8') < 32) {
+    directorMcpConfigErrors.push('KCPG_CONTEXT_SIGNING_SECRET');
+  }
+  if (directorMcpWorkspaceMapResult.error) {
+    directorMcpConfigErrors.push(`KDO_DIRECTOR_MCP_WORKSPACES (${directorMcpWorkspaceMapResult.error})`);
+  }
+}
+const directorMcpConfigError = directorMcpConfigErrors.length
+  ? `missing or invalid: ${directorMcpConfigErrors.join(', ')}`
   : null;
 
 const serviceToken = (env.PYTHON_SERVICE_TOKEN || '').trim();
@@ -280,5 +317,23 @@ module.exports = {
     rateLimitWindowMs: env.KDO_SYSTEM_TESTING_MCP_RATE_LIMIT_WINDOW_MS,
   },
 
+  directorMcp: {
+    enabled: env.KDO_DIRECTOR_MCP_ENABLED,
+    ready: env.KDO_DIRECTOR_MCP_ENABLED && !directorMcpConfigError,
+    configError: directorMcpConfigError,
+    token: directorMcpToken,
+    // Reuses the shared signed-context secret the backend already verifies.
+    // This bridge adds no new signing key.
+    contextSigningSecret: directorContextSigningSecret,
+    workspaceTenants: Object.freeze({ ...directorMcpWorkspaceMapResult.map }),
+    upstreamPath: '/director/mcp',
+    upstreamTimeoutMs: env.KDO_DIRECTOR_MCP_UPSTREAM_TIMEOUT_MS,
+    maxRequestBytes: env.KDO_DIRECTOR_MCP_MAX_REQUEST_BYTES,
+    maxResponseBytes: env.KDO_DIRECTOR_MCP_MAX_RESPONSE_BYTES,
+    rateLimitMax: env.KDO_DIRECTOR_MCP_RATE_LIMIT_MAX,
+    rateLimitWindowMs: env.KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS,
+  },
+
   parseKdoMcpTenantMap,
+  parseDirectorMcpWorkspaceMap,
 };

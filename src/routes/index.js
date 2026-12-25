@@ -17,6 +17,7 @@ const engineeringConsole = require('./engineeringConsole');
 const emailTriage = require('./emailTriage');
 const systemTesting = require('./systemTesting');
 const kdoSystemTestingMcp = require('./kdoSystemTestingMcp');
+const kdoDirectorMcp = require('./kdoDirectorMcp');
 const kdoMcpSmoke = require('./kdoMcpSmoke');
 const inspection = require('./inspection');
 
@@ -38,6 +39,10 @@ router.use('/api/v1/email-triage', emailTriage);
 // endpoint is mounted first; it is POST-only and never runs automatically.
 router.use('/api/v1/system-testing/mcp-smoke', kdoMcpSmoke);
 router.use('/api/v1/system-testing/mcp', kdoSystemTestingMcp);
+// Read-only Director MCP bridge. A distinct MCP surface from System Testing.
+// Mounted before the generic BFF and before the /director proxy so
+// /api/v1/director/mcp can never fall through to a broader proxy.
+router.use('/api/v1/director/mcp', kdoDirectorMcp);
 router.use('/api/v1/system-testing', systemTesting);
 // Read-only Stage 1 workspace inspection adapter. Mounted before the generic
 // BFF so inspection paths can never fall through to a broader proxy surface.

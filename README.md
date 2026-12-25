@@ -51,6 +51,7 @@ AUTH_DISABLED=true
 | GET | `/api/v1/commands/:id/transactions/:transactionId` | Recover a durable command transaction |
 | GET | `/api/v1/inspection/workspace/:workspaceId/{sources,decisions,executions,action-intents,agents,runs}` | Read-only workspace inspection adapter (disabled by default; pending backend contract merge) |
 | POST | `/api/v1/system-testing/mcp` | Read-only KDO System Testing MCP bridge (disabled by default; see `docs/KDO_SYSTEM_TESTING_MCP_GATEWAY.md`) |
+| POST | `/api/v1/director/mcp` | Read-only KDO Director MCP bridge (disabled by default; see `docs/KDO_DIRECTOR_MCP_GATEWAY.md`) |
 | POST | `/api/v1/system-testing/mcp-smoke` | Operator-triggered authenticated smoke test of the read-only MCP path (POST-only, never automatic; see `docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`) |
 | * | `/api/v1/proxy/*` | Disabled escape-hatch; production uses explicit BFF routes |
 
@@ -69,6 +70,20 @@ denied; owner also passes). It makes exactly three read-only calls
 (`initialize`, `tools/list`, `tools/call kdo_testing_health`), returns only
 sanitized results, and never runs automatically. See
 `docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`.
+
+The KDO Director MCP bridge at `POST /api/v1/director/mcp` is a separate,
+read-only JSON-RPC transport for the backend `POST /director/mcp` adapter. It
+requires a `viewer` workspace session with `control.read`, derives actor and
+workspace from the verified session, resolves the tenant only from an explicit
+operator-owned workspace map, and forwards the backend's signed KCPG context
+envelope with a dedicated transport token. It exposes exactly five read-only
+Director projections (`director_list_missions`, `director_mission_health`,
+`director_task_status`, `director_task_evidence`, `director_list_proposals`)
+and rejects every other tool and method at the gateway. It is disabled by
+default, is not deployed or activated by this change, and provides no ChatGPT
+connectivity; see `docs/KDO_DIRECTOR_MCP_GATEWAY.md` for the exact
+configuration, trust boundaries, single-instance limits, rollback and the
+remaining OAuth gap.
 
 The inspection adapter is a GET-only, workspace-scoped read surface. It is
 mounted before the generic BFF, requires a human session and an active
