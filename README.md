@@ -51,6 +51,7 @@ AUTH_DISABLED=true
 | GET | `/api/v1/commands/:id/transactions/:transactionId` | Recover a durable command transaction |
 | GET | `/api/v1/inspection/workspace/:workspaceId/{sources,decisions,executions,action-intents,agents,runs}` | Read-only workspace inspection adapter (disabled by default; pending backend contract merge) |
 | POST | `/api/v1/system-testing/mcp` | Read-only KDO System Testing MCP bridge (disabled by default; see `docs/KDO_SYSTEM_TESTING_MCP_GATEWAY.md`) |
+| POST | `/api/v1/system-testing/mcp-smoke` | Operator-triggered authenticated smoke test of the read-only MCP path (POST-only, never automatic; see `docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`) |
 | * | `/api/v1/proxy/*` | Disabled escape-hatch; production uses explicit BFF routes |
 
 The KDO System Testing MCP bridge is a POST-only, read-only JSON-RPC transport.
@@ -60,6 +61,14 @@ operator configuration, and enforces the same 12-tool read-only allowlist at
 both `tools/list` and `tools/call`. It is disabled until the dedicated backend
 token, signing secret and actor registry are provisioned. It is not a generic
 MCP proxy and exposes no mutation, probe, shell or publishing tool.
+
+The operator smoke test at `POST /api/v1/system-testing/mcp-smoke` reuses the
+same guard chain and the same signed forwarding function as the bridge, but
+requires the canonical `operator` or `admin` workspace role (viewer-only is
+denied; owner also passes). It makes exactly three read-only calls
+(`initialize`, `tools/list`, `tools/call kdo_testing_health`), returns only
+sanitized results, and never runs automatically. See
+`docs/KDO_SYSTEM_TESTING_MCP_SMOKE_TEST.md`.
 
 The inspection adapter is a GET-only, workspace-scoped read surface. It is
 mounted before the generic BFF, requires a human session and an active
