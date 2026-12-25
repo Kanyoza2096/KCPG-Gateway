@@ -18,10 +18,92 @@ const {
   writeMcpError: bridgeError,
 } = require('../services/directorMcpGuards');
 const { forwardSignedDirectorMcpRequest } = require('../services/directorMcpForwarder');
+const oauth = require('../services/directorOAuth');
+const oauthStore = require('../services/oauthStore');
+const { ACCESS_TOKEN_PREFIX } = require('../contracts/directorOAuth');
 
 const router = express.Router();
 
 const BRIDGE_MARKER = 'director-read-only-v1';
+
+function extractOAuthBearer(req) {
+  const header = req.headers?.authorization;
+  if (typeof header !== 'string') return null;
+  const parts = header.trim().split(/\s+/);
+  if (parts.length !== 2 || parts[0].toLowerCase() !== 'bearer') return null;
+  return parts[1].startsWith(ACCESS_TOKEN_PREFIX) ? parts[1] : null;
+}
+
+/**
+ * Accept either the established KCPG session (Bearer JWT or gateway cookie) or
+ * an OAuth access token issued by the dedicated authorization layer. The OAuth
+ * token is opaque, so no other gateway route can validate it; here it is mapped
+ * to the same server-side principal shape and then the unchanged guard chain
+ * (requireWorkspace, requireDirectorMcpSession, tenant allowlist) runs.
+ *
+ * The OAuth bearer is never forwarded to the backend: the forwarder builds its
+ * own transport headers from server-side configuration.
+ */
+async function authenticateDirectorMcp(req, res, next) {
+  const oauthToken = oauth.isEnabled() ? extractOAuthBearer(req) : null;
+  if (!oauthToken) return requireAuth(req, res, next);
+
+  try {
+    req.user = await oauth.verifyAccessToken(oauthToken);
+    req.workspaceId = req.user.workspaceId;
+    req.directorMcpOAuth = req.user.oauth;
+    return next();
+  } catch (err) {
+    if (err instanceof oauthStore.OAuthStoreUnavailable) {
+      logger.warn('director_oauth_storage_unavailable', { requestId: req.requestId, reason: err.reason });
+      return res.status(503).type('application/json').send(JSON.stringify({
+        error: {
+          code: 'KDO_DIRECTOR_MCP_OAUTH_STORAGE_UNAVAILABLE',
+          message: 'Director MCP OAuth authorization storage is unavailable',
+        },
+      }));
+    }
+    if (err instanceof oauth.OAuthRequestError) {
+      const status = err.status === 403 ? 403 : 401;
+      logger.warn('director_mcp_oauth_token_rejected', {
+        requestId: req.requestId,
+        status,
+        reason: err.description || err.code,
+      });
+      if (status === 403) {
+        res.setHeader('WWW-Authenticate', oauth.wwwAuthenticateHeader({ error: 'insufficient_scope' }));
+      }
+      return res.status(status).type('application/json').send(JSON.stringify({
+        error: {
+          code: status === 403 ? 'KDO_DIRECTOR_MCP_OAUTH_SCOPE_DENIED' : 'KDO_DIRECTOR_MCP_OAUTH_TOKEN_INVALID',
+          message: status === 403
+            ? 'The OAuth access token is not authorized for this workspace'
+            : 'The OAuth access token is invalid, expired or revoked',
+        },
+      }));
+    }
+    return next(err);
+  }
+}
+
+/**
+ * RFC 9728 §5.1 / MCP authorization: unauthenticated responses advertise the
+ * Protected Resource Metadata document so a generic MCP client can discover the
+ * authorization server. Insufficient-scope responses add their own challenge at
+ * the point where scope is rejected. Only active when OAuth is on.
+ */
+function attachOAuthChallenge(req, res, next) {
+  if (!oauth.isEnabled()) return next();
+  const writeHead = res.writeHead;
+  res.writeHead = function writeHeadWithChallenge(...args) {
+    const status = typeof args[0] === 'number' ? args[0] : this.statusCode;
+    if (status === 401 && !this.headersSent) {
+      this.setHeader('WWW-Authenticate', oauth.wwwAuthenticateHeader({ error: 'invalid_token' }));
+    }
+    return writeHead.apply(this, args);
+  };
+  return next();
+}
 
 function appendVary(res, values) {
   const existing = String(res.getHeader('Vary') || '')
@@ -181,7 +263,8 @@ router.use((req, res, next) => {
 });
 
 router.use(rejectCallerAuthority);
-router.use(requireAuth);
+router.use(attachOAuthChallenge);
+router.use(authenticateDirectorMcp);
 router.use(requireWorkspace);
 router.use(requireDirectorMcpSession);
 router.use(requireDirectorBridgeReady);

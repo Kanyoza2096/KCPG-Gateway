@@ -18,6 +18,7 @@ const emailTriage = require('./emailTriage');
 const systemTesting = require('./systemTesting');
 const kdoSystemTestingMcp = require('./kdoSystemTestingMcp');
 const kdoDirectorMcp = require('./kdoDirectorMcp');
+const kdoDirectorOAuth = require('./kdoDirectorOAuth');
 const kdoMcpSmoke = require('./kdoMcpSmoke');
 const inspection = require('./inspection');
 
@@ -42,6 +43,13 @@ router.use('/api/v1/system-testing/mcp', kdoSystemTestingMcp);
 // Read-only Director MCP bridge. A distinct MCP surface from System Testing.
 // Mounted before the generic BFF and before the /director proxy so
 // /api/v1/director/mcp can never fall through to a broader proxy.
+// Dedicated OAuth 2.1 authorization layer for the same MCP resource. Mounted
+// before the bridge so /api/v1/director/mcp/oauth never reaches the POST-only
+// JSON-RPC namespace. Metadata stays inert (404) unless the OAuth flag is on.
+router.use('/.well-known/oauth-protected-resource/api/v1/director/mcp', kdoDirectorOAuth.protectedResourceRouter);
+router.use('/.well-known/oauth-protected-resource', kdoDirectorOAuth.protectedResourceRootRouter);
+router.use('/.well-known/oauth-authorization-server', kdoDirectorOAuth.authorizationServerMetadataRouter);
+router.use('/api/v1/director/mcp/oauth', kdoDirectorOAuth.oauthRouter);
 router.use('/api/v1/director/mcp', kdoDirectorMcp);
 router.use('/api/v1/system-testing', systemTesting);
 // Read-only Stage 1 workspace inspection adapter. Mounted before the generic

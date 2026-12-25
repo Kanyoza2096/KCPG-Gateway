@@ -40,6 +40,32 @@ function parseKdoMcpTenantMap(raw) {
 // no `platform` scope, and no inherited object properties.
 const parseDirectorMcpWorkspaceMap = parseKdoMcpTenantMap;
 
+const {
+  MCP_RESOURCE_PATH,
+  OAUTH_BASE_PATH,
+  AUTHORIZATION_ENDPOINT_PATH,
+  DECISION_ENDPOINT_PATH,
+  TOKEN_ENDPOINT_PATH,
+  REVOCATION_ENDPOINT_PATH,
+  PROTECTED_RESOURCE_METADATA_PATH,
+  AUTHORIZATION_SERVER_METADATA_PATH,
+  parseSecureUrl,
+  isSafeHost,
+} = require('../contracts/directorOAuth');
+
+function parseAllowedClientHosts(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return { hosts: [], error: null };
+  const hosts = [];
+  for (const entry of value.split(',')) {
+    const host = entry.trim().toLowerCase();
+    if (!host) continue;
+    if (!isSafeHost(host)) return { hosts: [], error: 'allowed_hosts_invalid_entry' };
+    hosts.push(host);
+  }
+  return { hosts: [...new Set(hosts)], error: null };
+}
+
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3100),
   NODE_ENV: z.enum(['development', 'staging', 'production', 'test']).default('development'),
@@ -137,6 +163,22 @@ const schema = z.object({
   KDO_DIRECTOR_MCP_MAX_RESPONSE_BYTES: z.coerce.number().int().min(1_024).max(1_048_576).default(262_144),
   KDO_DIRECTOR_MCP_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
   KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
+
+  // Dedicated OAuth 2.1 authorization layer for the read-only Director MCP
+  // resource (authorization code + PKCE S256, CIMD public clients, refresh
+  // rotation, revocation). Disabled by default and independent of the bridge
+  // flag: enabling OAuth does not activate the Director MCP bridge.
+  KDO_DIRECTOR_MCP_OAUTH_ENABLED: z.string().transform((v) => v === 'true' || v === '1').default('false'),
+  KDO_DIRECTOR_MCP_OAUTH_ISSUER: z.string().optional(),
+  KDO_DIRECTOR_MCP_OAUTH_RESOURCE: z.string().optional(),
+  KDO_DIRECTOR_MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(60).max(3_600).default(900),
+  KDO_DIRECTOR_MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS: z.coerce.number().int().min(3_600).max(7_776_000).default(1_209_600),
+  KDO_DIRECTOR_MCP_OAUTH_CODE_TTL_SECONDS: z.coerce.number().int().min(60).max(600).default(300),
+  KDO_DIRECTOR_MCP_OAUTH_CONSENT_TTL_SECONDS: z.coerce.number().int().min(60).max(1_800).default(600),
+  KDO_DIRECTOR_MCP_OAUTH_CLIENT_METADATA_TTL_SECONDS: z.coerce.number().int().min(300).max(86_400).default(3_600),
+  KDO_DIRECTOR_MCP_OAUTH_CLIENT_METADATA_ALLOWED_HOSTS: z.string().optional(),
+  KDO_DIRECTOR_MCP_OAUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).max(600).default(60),
+  KDO_DIRECTOR_MCP_OAUTH_RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1_000).max(3_600_000).default(60_000),
 });
 
 const parsed = schema.safeParse(process.env);
@@ -181,6 +223,49 @@ if (env.KDO_DIRECTOR_MCP_ENABLED) {
 const directorMcpConfigError = directorMcpConfigErrors.length
   ? `missing or invalid: ${directorMcpConfigErrors.join(', ')}`
   : null;
+
+const allowHttpLoopback = env.NODE_ENV !== 'production';
+const oauthIssuerResult = parseSecureUrl(env.KDO_DIRECTOR_MCP_OAUTH_ISSUER, { allowHttpLoopback });
+const explicitOauthResource = String(env.KDO_DIRECTOR_MCP_OAUTH_RESOURCE || '').trim();
+const oauthResourceResult = explicitOauthResource
+  ? parseSecureUrl(explicitOauthResource, { allowHttpLoopback })
+  : {
+      url: oauthIssuerResult.url ? `${oauthIssuerResult.url.replace(/\/+$/, '')}${MCP_RESOURCE_PATH}` : null,
+      parsed: null,
+      reason: oauthIssuerResult.url ? null : 'not_configured',
+    };
+const oauthAllowedHostsResult = parseAllowedClientHosts(env.KDO_DIRECTOR_MCP_OAUTH_CLIENT_METADATA_ALLOWED_HOSTS);
+const oauthConfigErrors = [];
+if (env.KDO_DIRECTOR_MCP_OAUTH_ENABLED) {
+  if (oauthIssuerResult.reason) oauthConfigErrors.push(`KDO_DIRECTOR_MCP_OAUTH_ISSUER (${oauthIssuerResult.reason})`);
+  if (oauthResourceResult.reason) oauthConfigErrors.push(`KDO_DIRECTOR_MCP_OAUTH_RESOURCE (${oauthResourceResult.reason})`);
+  if (!oauthResourceResult.reason) {
+    const parsedResource = new URL(oauthResourceResult.url);
+    if (parsedResource.pathname.replace(/\/+$/, '') !== MCP_RESOURCE_PATH) {
+      oauthConfigErrors.push(`KDO_DIRECTOR_MCP_OAUTH_RESOURCE (resource_path_must_be_${MCP_RESOURCE_PATH})`);
+    }
+  }
+  if (oauthAllowedHostsResult.error) {
+    oauthConfigErrors.push(`KDO_DIRECTOR_MCP_OAUTH_CLIENT_METADATA_ALLOWED_HOSTS (${oauthAllowedHostsResult.error})`);
+  }
+  if (oauthIssuerResult.url) {
+    // The consent form is a same-origin POST to this gateway, which passes
+    // through the global origin guard before reaching the OAuth route.
+    const issuerOrigin = new URL(oauthIssuerResult.url).origin;
+    const corsOrigins = env.CORS_ORIGINS.map((value) => String(value).trim().replace(/\/+$/, ''));
+    if (!corsOrigins.includes(issuerOrigin)) {
+      oauthConfigErrors.push('CORS_ORIGINS (issuer_origin_required)');
+    }
+  }
+  if (env.NODE_ENV === 'production' && /^redis:\/\/(?:127\.0\.0\.1|localhost|\[::1\])/.test(env.REDIS_URL)) {
+    oauthConfigErrors.push('REDIS_URL (shared_durable_store_required)');
+  }
+}
+const oauthConfigError = oauthConfigErrors.length
+  ? `missing or invalid: ${oauthConfigErrors.join(', ')}`
+  : null;
+const oauthIssuer = oauthIssuerResult.url ? oauthIssuerResult.url.replace(/\/+$/, '') : null;
+const oauthResource = oauthResourceResult.url || null;
 
 const serviceToken = (env.PYTHON_SERVICE_TOKEN || '').trim();
 const masterToken = (env.MASTER_API_TOKEN || '').trim();
@@ -334,6 +419,30 @@ module.exports = {
     rateLimitWindowMs: env.KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS,
   },
 
+  directorOAuth: {
+    enabled: env.KDO_DIRECTOR_MCP_OAUTH_ENABLED,
+    ready: env.KDO_DIRECTOR_MCP_OAUTH_ENABLED && !oauthConfigError,
+    configError: oauthConfigError,
+    issuer: oauthIssuer,
+    resource: oauthResource,
+    authorizationEndpoint: oauthIssuer ? `${oauthIssuer}${AUTHORIZATION_ENDPOINT_PATH}` : null,
+    decisionEndpoint: oauthIssuer ? `${oauthIssuer}${DECISION_ENDPOINT_PATH}` : null,
+    tokenEndpoint: oauthIssuer ? `${oauthIssuer}${TOKEN_ENDPOINT_PATH}` : null,
+    revocationEndpoint: oauthIssuer ? `${oauthIssuer}${REVOCATION_ENDPOINT_PATH}` : null,
+    protectedResourceMetadataUrl: oauthIssuer ? `${oauthIssuer}${PROTECTED_RESOURCE_METADATA_PATH}` : null,
+    authorizationServerMetadataUrl: oauthIssuer ? `${oauthIssuer}${AUTHORIZATION_SERVER_METADATA_PATH}` : null,
+    oauthBasePath: OAUTH_BASE_PATH,
+    accessTokenTtlSeconds: env.KDO_DIRECTOR_MCP_OAUTH_ACCESS_TOKEN_TTL_SECONDS,
+    refreshTokenTtlSeconds: env.KDO_DIRECTOR_MCP_OAUTH_REFRESH_TOKEN_TTL_SECONDS,
+    codeTtlSeconds: env.KDO_DIRECTOR_MCP_OAUTH_CODE_TTL_SECONDS,
+    consentTtlSeconds: env.KDO_DIRECTOR_MCP_OAUTH_CONSENT_TTL_SECONDS,
+    clientMetadataTtlSeconds: env.KDO_DIRECTOR_MCP_OAUTH_CLIENT_METADATA_TTL_SECONDS,
+    allowedClientMetadataHosts: Object.freeze([...oauthAllowedHostsResult.hosts]),
+    rateLimitMax: env.KDO_DIRECTOR_MCP_OAUTH_RATE_LIMIT_MAX,
+    rateLimitWindowMs: env.KDO_DIRECTOR_MCP_OAUTH_RATE_LIMIT_WINDOW_MS,
+  },
+
   parseKdoMcpTenantMap,
   parseDirectorMcpWorkspaceMap,
+  parseAllowedClientHosts,
 };
