@@ -75,6 +75,8 @@ let workloadIdentityProvisionHeaders = null;
 let workloadIdentityProvisionBody = null;
 let workloadSwarmAuthorityHeaders = null;
 let workloadSwarmAuthorityBody = null;
+let workloadVerificationAuthorityHeaders = null;
+let workloadVerificationAuthorityBody = null;
 let workloadKeyEnrollmentHeaders = null;
 let workloadKeyEnrollmentBody = null;
 let runtimeKeyEnrollmentHeaders = null;
@@ -189,6 +191,22 @@ test.before(() => {
         supervisorReconciliationBody = JSON.parse(rawBody || '{}');
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'failed', provider_replay_performed: false, grants_execution_authority: false }));
+      });
+    } else if (req.url === '/director/workload/identities/director/verification-authority' && req.method === 'POST') {
+      workloadVerificationAuthorityHeaders = req.headers;
+      let rawBody = '';
+      req.on('data', chunk => rawBody += chunk.toString());
+      req.on('end', () => {
+        workloadVerificationAuthorityBody = JSON.parse(rawBody || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          agent_id: 'director-workspace-1',
+          workspace_id: req.headers['x-workspace-id'],
+          status: 'active',
+          granted_scopes: ['director:read', 'director:dispatch', 'verification:request', 'verification:read'],
+          publishing_authority: false,
+          execution_authority: false
+        }));
       });
     } else if (req.url === '/director/workload/identities/director' && req.method === 'POST') {
       workloadIdentityProvisionHeaders = req.headers;
@@ -1935,6 +1953,72 @@ test('Director workload key enrollment rejects operators before forwarding', asy
     });
     assert.equal(response.status, 403);
     assert.equal(workloadKeyEnrollmentHeaders, null);
+  } finally {
+    server.close();
+  }
+});
+
+test('Director native verification authority forwards signed owner/admin context and rejects operators', async () => {
+  workloadVerificationAuthorityHeaders = null;
+  workloadVerificationAuthorityBody = null;
+  const { server, port } = await listen(createApp());
+  try {
+    const adminSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'admin-writer@example.test', password: 'valid-password' },
+    });
+    assert.equal(adminSession.status, 200);
+    const adminCookie = adminSession.headers['set-cookie'][0].split(';')[0];
+    const body = { reason: 'Grant only native verifier request and read permissions.' };
+    const granted = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director/verification-authority',
+      headers: { cookie: adminCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(granted.status, 200);
+    assert.deepEqual(granted.body.granted_scopes, [
+      'director:read', 'director:dispatch', 'verification:request', 'verification:read'
+    ]);
+    assert.equal(granted.body.publishing_authority, false);
+    assert.equal(granted.body.execution_authority, false);
+    assert.ok(workloadVerificationAuthorityHeaders);
+    assert.equal(workloadVerificationAuthorityHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(workloadVerificationAuthorityHeaders['x-kcpg-context-actor-role'], 'admin');
+    assert.equal(workloadVerificationAuthorityHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.deepEqual(workloadVerificationAuthorityBody, body);
+    const canonical = [
+      workloadVerificationAuthorityHeaders['x-kcpg-context-timestamp'],
+      workloadVerificationAuthorityHeaders['x-kcpg-context-request-id'],
+      workloadVerificationAuthorityHeaders['x-kcpg-context-workspace-id'],
+      workloadVerificationAuthorityHeaders['x-kcpg-context-actor-id'],
+      workloadVerificationAuthorityHeaders['x-kcpg-context-actor-role'],
+    ].join('|');
+    const expected = require('node:crypto')
+      .createHmac('sha256', process.env.KCPG_CONTEXT_SIGNING_SECRET)
+      .update(canonical).digest('hex');
+    assert.equal(workloadVerificationAuthorityHeaders['x-kcpg-context-signature'], expected);
+
+    workloadVerificationAuthorityHeaders = null;
+    const operatorSession = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(operatorSession.status, 200);
+    const operatorCookie = operatorSession.headers['set-cookie'][0].split(';')[0];
+    const denied = await request(port, {
+      method: 'POST',
+      path: '/director/workload/identities/director/verification-authority',
+      headers: { cookie: operatorCookie, 'X-Workspace-ID': 'workspace-1' },
+      body,
+    });
+    assert.equal(denied.status, 403);
+    assert.equal(workloadVerificationAuthorityHeaders, null,
+      'non-admin must be rejected before backend forwarding');
   } finally {
     server.close();
   }
