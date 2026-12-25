@@ -17,6 +17,7 @@ const engineeringConsole = require('./engineeringConsole');
 const emailTriage = require('./emailTriage');
 const systemTesting = require('./systemTesting');
 const kdoSystemTestingMcp = require('./kdoSystemTestingMcp');
+const kdoMcpSmoke = require('./kdoMcpSmoke');
 const inspection = require('./inspection');
 
 const router = express.Router();
@@ -33,7 +34,9 @@ router.use('/api/v1/command-center', runtimeDiagnostics);
 router.use('/api/v1/engineering/console', engineeringConsole);
 router.use('/api/v1/email-triage', emailTriage);
 // Read-only MCP bridge. Mounted before the system-testing BFF so /mcp can
-// never fall through to the broader browser allowlist.
+// never fall through to the broader browser allowlist. The operator smoke-test
+// endpoint is mounted first; it is POST-only and never runs automatically.
+router.use('/api/v1/system-testing/mcp-smoke', kdoMcpSmoke);
 router.use('/api/v1/system-testing/mcp', kdoSystemTestingMcp);
 router.use('/api/v1/system-testing', systemTesting);
 // Read-only Stage 1 workspace inspection adapter. Mounted before the generic

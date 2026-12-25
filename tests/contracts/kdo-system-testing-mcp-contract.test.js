@@ -15,6 +15,8 @@ const contract = require('../../src/contracts/kdoSystemTestingMcp');
 const config = require('../../src/config');
 
 const routeSource = fs.readFileSync(path.join(__dirname, '../../src/routes/kdoSystemTestingMcp.js'), 'utf8');
+const guardsSource = fs.readFileSync(path.join(__dirname, '../../src/services/kdoMcpGuards.js'), 'utf8');
+const forwarderSource = fs.readFileSync(path.join(__dirname, '../../src/services/kdoMcpForwarder.js'), 'utf8');
 const contractSource = fs.readFileSync(path.join(__dirname, '../../src/contracts/kdoSystemTestingMcp.js'), 'utf8');
 const indexSource = fs.readFileSync(path.join(__dirname, '../../src/routes/index.js'), 'utf8');
 const configSource = fs.readFileSync(path.join(__dirname, '../../src/config/index.js'), 'utf8');
@@ -163,23 +165,34 @@ test('MCP bridge route is POST-only, mounted before the system-testing BFF and u
   assert.doesNotMatch(routeSource, /router\.(get|put|patch|delete)\s*\(/);
   assert.match(routeSource, /requireAuth/);
   assert.match(routeSource, /requireWorkspace/);
-  assert.match(routeSource, /consumeKdoMcpCall/);
-  assert.match(routeSource, /maxRedirects:\s*0/);
-  assert.match(routeSource, /validateStatus:\s*\(\)\s*=>\s*true/);
-  assert.match(routeSource, /maxContentLength/);
-  assert.match(routeSource, /maxBodyLength/);
-  assert.match(routeSource, /generateNonce/);
-  assert.match(routeSource, /buildCanonicalString/);
-  assert.match(routeSource, /signCanonicalString/);
-  assert.match(routeSource, /KDO_MCP_TENANT_NOT_CONFIGURED/);
-  assert.match(routeSource, /KDO_MCP_NOT_CONFIGURED/);
-  assert.match(routeSource, /KDO_MCP_RATE_LIMITER_UNAVAILABLE/);
+  assert.match(routeSource, /requireReadOnlyMcpSession/);
+  assert.match(routeSource, /forwardSignedMcpRequest/);
   assert.match(routeSource, /validateRequestEnvelope/);
+
+  // Shared guard chain. Actor/tenant/role/scope come from the verified session
+  // and operator config only; rate limiting is fail-closed.
+  assert.match(guardsSource, /consumeKdoMcpCall/);
+  assert.match(guardsSource, /SAFE_WORKSPACE/);
+  assert.match(guardsSource, /SAFE_ACTOR/);
+  assert.match(guardsSource, /KDO_MCP_TENANT_NOT_CONFIGURED/);
+  assert.match(guardsSource, /KDO_MCP_NOT_CONFIGURED/);
+  assert.match(guardsSource, /KDO_MCP_RATE_LIMITER_UNAVAILABLE/);
+
+  // Shared signing/forwarding path used by the production route and the
+  // operator smoke test.
+  assert.match(forwarderSource, /maxRedirects:\s*0/);
+  assert.match(forwarderSource, /validateStatus:\s*\(\)\s*=>\s*true/);
+  assert.match(forwarderSource, /maxContentLength/);
+  assert.match(forwarderSource, /maxBodyLength/);
+  assert.match(forwarderSource, /generateNonce/);
+  assert.match(forwarderSource, /buildCanonicalString/);
+  assert.match(forwarderSource, /signCanonicalString/);
+  assert.match(forwarderSource, /X-KDO-MCP-Signature/);
+
   assert.match(contractSource, /tool_not_allowed/);
   assert.match(contractSource, /notifications\//);
-  assert.match(routeSource, /X-KDO-MCP-Signature/);
-  assert.doesNotMatch(routeSource, /KCPG_CONTEXT_SIGNING_SECRET/);
-  assert.doesNotMatch(routeSource, /X-KCPG-Context-Signature/);
+  assert.doesNotMatch(forwarderSource, /KCPG_CONTEXT_SIGNING_SECRET/);
+  assert.doesNotMatch(forwarderSource, /X-KCPG-Context-Signature/);
   assert.doesNotMatch(routeSource, /pythonClient/);
   assert.doesNotMatch(routeSource, /X-API-Key/);
 
@@ -190,11 +203,13 @@ test('MCP bridge route is POST-only, mounted before the system-testing BFF and u
 });
 
 test('route source never logs credentials, authorization headers or request bodies', () => {
-  assert.doesNotMatch(routeSource, /logger\.(debug|info|warn|error)\([^;]*Authorization/i);
-  assert.doesNotMatch(routeSource, /logger\.(debug|info|warn|error)\([^;]*signingSecret/i);
-  assert.doesNotMatch(routeSource, /logger\.(debug|info|warn|error)\([^;]*\.token\b/i);
-  assert.doesNotMatch(routeSource, /logger\.(debug|info|warn|error)\([^;]*JSON\.stringify\(req\.body\)/i);
-  assert.doesNotMatch(routeSource, /console\.(log|error|warn)\(/);
+  for (const source of [routeSource, guardsSource, forwarderSource]) {
+    assert.doesNotMatch(source, /logger\.(debug|info|warn|error)\([^;]*Authorization/i);
+    assert.doesNotMatch(source, /logger\.(debug|info|warn|error)\([^;]*signingSecret/i);
+    assert.doesNotMatch(source, /logger\.(debug|info|warn|error)\([^;]*\.token\b/i);
+    assert.doesNotMatch(source, /logger\.(debug|info|warn|error)\([^;]*JSON\.stringify\(req\.body\)/i);
+    assert.doesNotMatch(source, /console\.(log|error|warn)\(/);
+  }
 });
 
 test('the MCP bridge is disabled by default and has no tenant mapping without explicit configuration', () => {

@@ -25,13 +25,13 @@ function listen(server) {
   });
 }
 
-function request(port, { headers = {}, body } = {}) {
+function request(port, { headers = {}, body, path = '/api/v1/system-testing/mcp' } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
       port,
       method: 'POST',
-      path: '/api/v1/system-testing/mcp',
+      path,
       headers,
     }, (res) => {
       let raw = '';
@@ -81,6 +81,18 @@ test('an enabled but unconfigured bridge reports a sanitized 503 and names only 
       authorization: `Bearer ${token()}`,
     },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+  });
+
+  assert.equal(res.status, 503);
+  assert.equal(res.body.error.code, 'KDO_MCP_NOT_CONFIGURED');
+  assert.equal(res.raw.includes('test-internal-service-token'), false);
+  assert.equal(res.raw.includes('test-context-signing-secret'), false);
+});
+
+test('the operator smoke test also fails closed when the bridge is enabled but unconfigured', async () => {
+  const res = await request(gatewayPort, {
+    path: '/api/v1/system-testing/mcp-smoke',
+    headers: { authorization: `Bearer ${token()}` },
   });
 
   assert.equal(res.status, 503);
