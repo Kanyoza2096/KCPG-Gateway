@@ -9,16 +9,24 @@ const eventBus = require('./src/services/eventBus');
 const { startRateLimitStores, stopRateLimitStores } = require('./src/services/redisRateLimitStore');
 const commandTransactions = require('./src/services/commandTransaction');
 const resourceState = require('./src/services/resourceState');
+const oauthStore = require('./src/services/oauthStore');
 
 async function main() {
   if (config.kdoMcp.enabled && config.kdoMcp.configError) {
     throw new Error(`KDO System Testing MCP bridge is enabled but misconfigured: ${config.kdoMcp.configError}`);
+  }
+  if (config.directorOAuth.enabled && config.directorOAuth.configError) {
+    throw new Error(`Director MCP OAuth is enabled but misconfigured: ${config.directorOAuth.configError}`);
   }
 
   const app = createApp();
   const server = http.createServer(app);
 
   createSocketServer(server);
+
+  // Fail closed: with OAuth enabled the durable authorization store must be
+  // reachable before the process serves traffic.
+  if (config.directorOAuth.enabled) await oauthStore.start();
 
   const redisOk = await eventBus.start();
   if (config.isProd) await startRateLimitStores();
@@ -47,6 +55,7 @@ async function main() {
       await commandTransactions.close();
       await resourceState.close();
       await stopRateLimitStores();
+      await oauthStore.shutdown();
       process.exit(0);
     });
     setTimeout(() => process.exit(1), 10_000).unref();

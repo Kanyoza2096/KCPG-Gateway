@@ -1,7 +1,12 @@
 # KDO Director MCP Gateway Bridge
 
-Status: implemented source on this branch, disabled by default, not deployed, not
-activated, and not connected to ChatGPT.
+Status: read-only bridge and its dedicated OAuth 2.1 authorization layer are
+implemented in source on this branch. Both feature flags are **off by default**.
+The bridge is **not activated**, no production configuration or secret was added
+by this change, and no MCP client binding (including any ChatGPT-side transport
+binding) has been verified. See
+[`KDO_DIRECTOR_MCP_OAUTH.md`](./KDO_DIRECTOR_MCP_OAUTH.md) for the authorization
+layer.
 
 This document describes the read-only KCPG transport for the merged KDO Director
 MCP backend adapter. It is deliberately separate from the KDO System Testing MCP
@@ -14,13 +19,21 @@ secret is reused.
 | Backend `POST /director/mcp` adapter | Merged upstream (backend PR #940, `b72a13e2`) and gated by `KDO_DIRECTOR_MCP_ENABLED`, default off. |
 | This KCPG route (source) | Implemented on this branch. |
 | Gateway feature flag `KDO_DIRECTOR_MCP_ENABLED` | Default **off**. A disabled bridge returns `503 KDO_DIRECTOR_MCP_NOT_ACTIVATED`. |
-| Gateway environment configuration | **Not done.** No Render env change, no secret provisioned. |
-| Deployment of this branch | **Not done.** |
-| Activation (both flags on, secrets provisioned) | **Not done.** |
-| External ChatGPT connection | **Not possible today.** See [External client compatibility](#external-client-compatibility). |
+| OAuth 2.1 authorization layer (source) | Implemented on this branch, gated by `KDO_DIRECTOR_MCP_OAUTH_ENABLED` (**off by default**). |
+| Gateway environment configuration | **Not changed by this work.** No Render env change, no secret provisioned. |
+| Activation (both flags on, secrets provisioned, storage verified) | **Not done.** |
+| MCP client binding (any client, including ChatGPT) | **Not established or claimed.** See [Client binding status](#client-binding-status). |
 
-Source implementation, deployment, activation and external client connectivity
-are four separate states. Only the first exists after this change.
+Source implementation, deployment of a given commit, activation and an actual
+client connection are separate states. This document only asserts the first for
+this branch; the gateway service itself is operated on Render separately from
+this documentation.
+
+The OAuth layer is a protocol-level authorization component for the MCP
+resource. It is client agnostic: it implements the MCP authorization
+requirements (OAuth 2.1, RFC 9728, RFC 8414, CIMD) so that a conforming MCP
+client runtime can authenticate, and it makes no assumption about which product
+or UI will host that client.
 
 ## Endpoint
 
@@ -40,15 +53,28 @@ no Director route other than the five read projections.
 
 ## Authentication and authority
 
-The route reuses the established KCPG middleware and conventions:
+The route accepts exactly two credential types:
 
-- `requireAuth` verifies a KCPG Bearer JWT (or the gateway session cookie).
+1. The established KCPG session: a Bearer JWT (or the gateway session cookie).
+2. An OAuth access token issued by the dedicated authorization layer described
+   in [`KDO_DIRECTOR_MCP_OAUTH.md`](./KDO_DIRECTOR_MCP_OAUTH.md), when
+   `KDO_DIRECTOR_MCP_OAUTH_ENABLED=true`.
+
+OAuth access tokens are opaque values with a fixed `kdo_at_` prefix. Only this
+route resolves them, so the same token is rejected (HTTP 401) by every other
+gateway route. Neither credential is ever forwarded to the backend: the
+forwarder builds its own transport headers.
+
+Both credential types are then mapped to the same server-side principal shape
+and pass through the unchanged guard chain:
+
 - `requireWorkspace` resolves the active, server-authorized workspace.
 - The principal must have at least the `viewer` workspace role and the
   `control.read` scope. Machine/species identities are not workspace viewers.
 - The actor is the server-verified KCPG `sub`; the workspace is the
   server-verified active workspace. Neither is read from a header, query string
-  or JSON-RPC body.
+  or JSON-RPC body. For OAuth credentials they are fixed at consent time and
+  re-checked against the operator workspace allowlist on every request.
 - The `platform` workspace is rejected.
 - The gateway forces the backend workspace role to `viewer` for every call. An
   `operator`, `admin` or `owner` session gains no additional Director MCP
@@ -58,6 +84,10 @@ The route reuses the established KCPG middleware and conventions:
   rejected with HTTP 403. Query parameters and top-level/`params` identity
   fields (`workspace_id`, `tenant_id`, `actor_id`, `role`, `scopes`, ...) are
   rejected with HTTP 400.
+
+When the OAuth layer is enabled, `401` and `403` responses from this route carry
+an RFC 9728 `WWW-Authenticate: Bearer resource_metadata="…", scope="control.read"`
+challenge so a conforming MCP client can discover the authorization server.
 
 ## Trusted tenant resolution
 
@@ -220,6 +250,11 @@ Gateway variables (names only; values are never committed):
 | `KDO_DIRECTOR_MCP_RATE_LIMIT_MAX` | no | Per actor/workspace limit (default 60). |
 | `KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS` | no | Rate-limit window (default 60000). |
 
+OAuth variables are documented in
+[`KDO_DIRECTOR_MCP_OAUTH.md`](./KDO_DIRECTOR_MCP_OAUTH.md#configuration). The
+OAuth layer requires the shared `REDIS_URL` store and an exact `CORS_ORIGINS`
+entry for the issuer origin; enabling it does not activate this bridge.
+
 When `KDO_DIRECTOR_MCP_ENABLED=true` and the token, signing secret or workspace
 map is missing or invalid, the bridge reports `503
 KDO_DIRECTOR_MCP_NOT_CONFIGURED` and logs the failing variable **names** only.
@@ -253,8 +288,13 @@ impact:
    The route then always returns `503 KDO_DIRECTOR_MCP_NOT_ACTIVATED`.
 2. Turn the backend flag off. The backend returns `404` and the gateway maps it
    to `503 KDO_DIRECTOR_MCP_BACKEND_UNAVAILABLE`.
-3. Revert the gateway commit. No migration, schema, stored record or Director
-   authority depends on it.
+3. Turn `KDO_DIRECTOR_MCP_OAUTH_ENABLED` off. The OAuth endpoints and metadata
+   then return `404` and no OAuth credential is accepted.
+4. Revoke outstanding OAuth families first if OAuth was enabled (see the
+   revocation step in `KDO_DIRECTOR_MCP_OAUTH.md#rollback`), because access
+   tokens remain valid until expiry if only the flag is flipped back on later.
+5. Revert the gateway commit. No migration, schema or Director authority depends
+   on it.
 
 No production environment variable, Render setting, deployment file, migration
 or System Testing MCP behavior is changed by this work.
@@ -262,7 +302,8 @@ or System Testing MCP behavior is changed by this work.
 ## Trust boundaries
 
 ```text
-MCP client ──(KCPG session: Bearer JWT or gateway cookie)──▶ KCPG bridge
+MCP client ──(KCPG session OR OAuth access token)──▶ KCPG bridge
+KCPG OAuth endpoints ──(consent bound to KCPG principal + workspace)──▶ opaque token
 KCPG bridge ──(Bearer KDO_DIRECTOR_MCP_TOKEN + HMAC envelope)──▶ backend /director/mcp
 backend adapter ──(workspace-scoped store/runtime reads)──▶ Director data
 ```
@@ -275,81 +316,49 @@ backend adapter ──(workspace-scoped store/runtime reads)──▶ Director d
 - The gateway does not interpret or transform Director results; it only filters
   `tools/list` and enforces the size cap.
 
-## External client compatibility
+## Client binding status
 
-### What works today
+The deployed KDO MCP surface, its authorization, and the client-side transport
+binding are three different layers. They must be reported separately:
 
-A trusted MCP client can call the route if it can set:
+| Layer | State |
+|---|---|
+| (a) KDO Director MCP server + KCPG Gateway route | Source implemented; flags off; no activation. |
+| (b) Secure client authentication / authorization | OAuth 2.1 authorization server implemented in source (flag off), with PKCE S256, CIMD public clients, consent binding, refresh rotation and revocation. Not activated, not reviewed in a live deployment. |
+| (c) Client-side transport binding | Not implemented here and not claimed. A client runtime must implement MCP plus the MCP authorization spec (discovery via `WWW-Authenticate`/well-known metadata, CIMD, PKCE S256, `resource` parameter, refresh) to connect. Which client runtime will be used, and how it is configured, is an open decision. |
 
-```http
-Authorization: Bearer <KCPG JWT>
-Content-Type: application/json
-```
+Consequences to state plainly:
 
-The JWT must be issued by KCPG's configured issuer with audience `kcpg`, a
-`workspace_id` claim, a `viewer` (or higher) workspace role, and the
-`control.read` scope. Server-to-server clients send no `Origin` header;
-browser-based clients must use an allowed KCPG origin. This is the same client
-model the System Testing MCP bridge already supports.
+- No specific hosted product integration is a requirement of this design, and no
+  plugin/connector registration workflow is implemented or tracked here. MCP is
+  the protocol; the authorization layer is standards-based and client agnostic.
+- This repository does not claim that any particular client (including a ChatGPT
+  surface) can currently reach this route. Nothing in this change enables,
+  configures or verifies a client-side binding.
+- A static KCPG Bearer JWT must never be pasted into a third-party client as a
+  substitute for OAuth. That would hand a long-lived KCPG credential to another
+  party and is out of scope.
+- The authorization server implements only the mechanisms the MCP authorization
+  specification requires and that current OpenAI documentation states a client
+  may use (`none` and `private_key_jwt` for CIMD clients). It does not implement
+  grants or protocol features it cannot verify against a real client.
 
-### ChatGPT hosted connector: current blocker
+## Enabling the bridge and authorization layer
 
-The official OpenAI MCP documentation
-(<https://platform.openai.com/docs/mcp>) states that a custom remote MCP server
-is connected through the ChatGPT connector/plugin UI, and that for a protected
-server the supported account-linking path is OAuth: *"We recommend using OAuth
-with Client ID Metadata Documents for client registration … ChatGPT supports
-CIMD with public-client token exchange (`none`) or signed client assertion token
-exchange (`private_key_jwt`). Dynamic client registration remains supported when
-configured."* The MCP authorization specification that ChatGPT follows requires
-an OAuth 2.1 authorization server plus Protected Resource Metadata
-(RFC 9728) and authorization-server metadata (RFC 8414), with CIMD (or DCR) for
-client registration.
+Enabling is a deliberate operator action and out of scope for this change. Two
+independent flags exist:
 
-KCPG does not implement any of that. Inspected and confirmed absent in this
-repository:
+- `KDO_DIRECTOR_MCP_ENABLED` — activates the JSON-RPC bridge. Requires the
+  backend transport token, the shared context-signing secret and the workspace
+  allowlist (see [Configuration](#configuration)).
+- `KDO_DIRECTOR_MCP_OAUTH_ENABLED` — exposes the OAuth endpoints and metadata.
+  Requires an issuer, a shared Redis store and an allowed `CORS_ORIGINS` entry
+  for the issuer origin. It does **not** activate the bridge.
 
-- no OAuth 2.1 authorization server (no `/authorize`, `/token`, PKCE code
-  exchange, consent or refresh flow);
-- no Protected Resource Metadata or authorization-server metadata endpoint
-  (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`);
-- no Client ID Metadata Document support and no dynamic client registration;
-- no ChatGPT-side callback/redirect URI handling or account-linking session;
-- no per-client credential exchange that would map a ChatGPT account to a KCPG
-  principal and workspace.
-
-Consequently:
-
-- ChatGPT cannot complete its connector account-linking flow against KCPG, so
-  there is no ChatGPT connectivity for this route, and this change does not
-  claim any.
-- A static KCPG bearer JWT is **not** a substitute: the ChatGPT connector UI
-  does not offer a place to paste a KCPG service or user token for a protected
-  server, and embedding one would hand a long-lived KCPG credential to a third
-  party. That is explicitly out of scope and must not be done.
-- No OAuth flow, token exchange or client registration was invented here.
-
-### Smallest safe next implementation
-
-To make ChatGPT connectivity possible later, without weakening this bridge:
-
-1. Add a dedicated KCPG OAuth 2.1 authorization server for MCP: authorization
-   code + PKCE (S256), a consent screen that binds the KCPG principal to the
-   chosen workspace, short-lived access tokens and refresh tokens, and an
-   audience-restricted token that only this MCP route accepts.
-2. Publish Protected Resource Metadata for `/api/v1/director/mcp` pointing at
-   that authorization server, and support either a Client ID Metadata Document
-   or dynamic client registration so ChatGPT can register itself.
-3. Map the OAuth access token to a KCPG session whose workspace and role are
-   fixed at consent time, then reuse this route unchanged: the existing guard
-   chain, envelope signing, allowlist and rate limiter stay the only path to the
-   backend.
-4. Keep `KDO_DIRECTOR_MCP_ENABLED` off until that token path is reviewed, and
-   never expose `KDO_DIRECTOR_MCP_TOKEN` or `KCPG_CONTEXT_SIGNING_SECRET` to the
-   connector.
-
-That work is a separate, larger security change (new authorization surface,
-consent UI, token storage and revocation) and is not part of this milestone.
+Provisioning, verification and rollback steps are documented in
+[`KDO_DIRECTOR_MCP_OAUTH.md`](./KDO_DIRECTOR_MCP_OAUTH.md#operator-setup). No
+database migration is required for either flag: the OAuth state lives in Redis
+under expiring keys.
 
 ## Verification
 
@@ -359,6 +368,10 @@ Commands:
 node --test tests/contracts/kdo-director-mcp-contract.test.js
 node --test tests/security/kdo-director-mcp-gateway.test.js
 node --test tests/security/kdo-director-mcp-unconfigured.test.js
+node --test tests/services/oauth-store.test.js
+node --test tests/contracts/kdo-director-oauth-metadata.test.js
+node --test tests/security/kdo-director-oauth-client-metadata.test.js
+node --test tests/security/kdo-director-oauth-flow.test.js
 npm run test:contracts
 ```
 
@@ -367,13 +380,13 @@ Results on this branch (Node v24.22.3, sandbox):
 - `tests/contracts/kdo-director-mcp-contract.test.js` — 12 passed.
 - `tests/security/kdo-director-mcp-gateway.test.js` — 25 passed.
 - `tests/security/kdo-director-mcp-unconfigured.test.js` — 2 passed.
-- `npm run test:contracts` (full CI contract set) — 265 passed, 0 failed
-  (226 before this change, 39 added).
+- OAuth suites — 7 + 14 + 12 + 26 = 59 passed.
+- `npm run test:contracts` (full CI contract set) — 328 passed, 0 failed
+  (265 before this change, 63 added).
 - `npm run lint` and `npm run typecheck` — passed.
-- The repository-wide `node --test` run has 13 pre-existing failures (missing
-  local Python upstream / cross-file concurrency in unrelated engineering,
-  identity-exchange and gateway-route suites). The failing set is byte-identical
-  on the base commit `8def513`, so this change adds no failure.
+- The repository-wide `node --test` run still has the pre-existing unrelated
+  failures noted in the earlier milestone; this change adds no failure in the
+  contract set.
 
 Coverage:
 
@@ -397,3 +410,5 @@ Coverage:
 - **Unconfigured:** enabled-but-unconfigured `503` naming only variables,
   absence of secret leakage, and independent System Testing behavior in the
   same process.
+- **OAuth:** see [`KDO_DIRECTOR_MCP_OAUTH.md`](./KDO_DIRECTOR_MCP_OAUTH.md#verification)
+  for the authorization-layer coverage.

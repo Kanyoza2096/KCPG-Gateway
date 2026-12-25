@@ -73,6 +73,10 @@ const kdoMcpStore = new RedisRateLimitStore('kcpg:rl:kdo:mcp');
 // authenticated principal and workspace. The bridge never accepts a
 // process-local fallback for this store.
 const directorMcpStore = new RedisRateLimitStore('kcpg:rl:director:mcp');
+// Director MCP OAuth endpoints (authorize, consent decision, token, revoke and
+// client-metadata fetching) use a separate shared window. Fail closed: a
+// process-local fallback is never accepted.
+const directorOAuthRateStore = new RedisRateLimitStore('kcpg:rl:director:oauth');
 
 async function startRateLimitStores() {
   if (!config.isProd) return true;
@@ -84,6 +88,7 @@ async function startRateLimitStores() {
   // Dormant by default: no dedicated connection unless the bridge is enabled.
   // When enabled, a failure to become ready still fails startup (fail-closed).
   if (config.directorMcp.enabled) await directorMcpStore.start();
+  if (config.directorOAuth.enabled) await directorOAuthRateStore.start();
   return true;
 }
 
@@ -95,6 +100,7 @@ async function stopRateLimitStores() {
     inspectionStore.shutdown(),
     kdoMcpStore.shutdown(),
     directorMcpStore.shutdown(),
+    directorOAuthRateStore.shutdown(),
   ]);
 }
 
@@ -105,6 +111,7 @@ module.exports = {
   inspectionStore,
   kdoMcpStore,
   directorMcpStore,
+  directorOAuthRateStore,
   startRateLimitStores,
   stopRateLimitStores,
 };
