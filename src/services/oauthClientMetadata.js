@@ -270,7 +270,11 @@ function normalizeClientDocument(document, clientId) {
   const redirectUris = [];
   for (const candidate of rawRedirectUris) {
     if (typeof candidate !== 'string') throw new ClientMetadataError('client_document_redirect_uri_invalid');
-    const checked = contract.validateRedirectUri(candidate, { allowHttpLoopback });
+    // Redirect targets are opened by the user agent, never fetched by this
+    // gateway, so the RFC 8252 §7.3 loopback exception applies in production
+    // too: a desktop client's local listener cannot obtain a certificate. The
+    // client_id and jwks_uri keep the stricter environment gate above.
+    const checked = contract.validateRedirectUri(candidate, { allowHttpLoopback: true });
     if (!checked.ok) throw new ClientMetadataError('client_document_redirect_uri_invalid');
     redirectUris.push(candidate);
   }

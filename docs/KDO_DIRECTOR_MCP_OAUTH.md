@@ -42,6 +42,7 @@ is required by this design.
 | Specification | Version used | Used for |
 |---|---|---|
 | OAuth 2.1 | draft `draft-ietf-oauth-v2-1-13` | Authorization code grant, PKCE mandatory, exact redirect matching, no implicit/password/client-credentials grants |
+| Native App OAuth | RFC 8252 §7.3 | Loopback redirect: the registered URI omits the port and the authorization request supplies an ephemeral one (see [Desktop loopback redirects](#desktop-loopback-redirects-rfc-8252-73)) |
 | PKCE | RFC 7636 | `S256` only; `plain` is rejected |
 | OAuth 2.0 Protected Resource Metadata | RFC 9728 | `/.well-known/oauth-protected-resource/api/v1/director/mcp` (+ root fallback) |
 | OAuth 2.0 Authorization Server Metadata | RFC 8414 | `/.well-known/oauth-authorization-server` |
@@ -95,8 +96,10 @@ WWW-Authenticate: Bearer resource_metadata="https://<issuer>/.well-known/oauth-p
 4. The gateway requires a signed-in KCPG **human** principal. It resolves the
    active workspace server-side and shows a consent page. Nothing in the request
    can change the principal, workspace, tenant, role or scope.
-5. On approval, the browser is redirected to the client's registered
-   `redirect_uri` with `code`, `state` and `iss`.
+5. On approval, the browser is redirected to the `redirect_uri` used in the
+   request with `code`, `state` and `iss`. That is the registered value, or — for
+   a desktop client using the [loopback exception](#desktop-loopback-redirects-rfc-8252-73)
+   — the same loopback URI with the port the client actually selected.
 6. The client exchanges the code at `POST …/oauth/token` with its verifier and
    receives an opaque access token (15 minutes) and a rotating refresh token
    (14 days).
@@ -111,8 +114,10 @@ The `client_id` **is** a metadata document URL, per the CIMD draft:
   production), no userinfo, no fragment, no query string, no dot segments, path
   required;
 - the document must echo the same `client_id`;
-- `redirect_uris` must be an array of absolute URIs, HTTPS (loopback HTTP outside
-  production), with no fragment, at most 20 entries;
+- `redirect_uris` must be an array of absolute URIs, with no fragment, at most 20
+  entries. HTTPS is required, except for the loopback hosts `127.0.0.1`,
+  `[::1]` and `localhost`, which may use `http` in **every** environment
+  (see below);
 - `token_endpoint_auth_methods_supported` may contain only `none` and
   `private_key_jwt`; a document with `token_endpoint_auth_method` is also
   accepted; any shared secret field or `client_secret*` method is rejected;
@@ -132,6 +137,73 @@ Fetch protections (`src/services/oauthClientMetadata.js`):
   cached;
 - client assertion `jti` values are remembered in Redis for the assertion
   lifetime so a captured assertion cannot be replayed.
+
+## Desktop loopback redirects (RFC 8252 §7.3)
+
+Native desktop clients (for example the ChatGPT desktop app / Codex MCP runtime)
+cannot hold a TLS certificate for `127.0.0.1` and cannot know their listening port
+at registration time. RFC 8252 §7.3 solves this by having the client register the
+loopback redirect **without** a port and bind an ephemeral port per authorization
+request:
+
+```text
+registered  http://127.0.0.1/callback/<callback_id>
+requested   http://127.0.0.1:<port>/callback/<callback_id>
+```
+
+This is the only exception to exact redirect matching, and it is deliberately
+narrow. A requested redirect is accepted under it only when **all** of these hold:
+
+- the registered URI is a loopback URI **with no port at all** and no userinfo or
+  fragment, using one of the three supported loopback hosts `127.0.0.1`,
+  `[::1]`, `localhost` (`contract.LOOPBACK_HOSTS`);
+- the requested URI uses the same scheme as the registered URI (`http` or
+  `https`), the exact same loopback host spelling and the exact same path, and
+  the same query (queries are still rejected outright for redirect URIs);
+- the requested URI has an explicit, non-zero, valid port (1–65535). A
+  scheme-default port (`:80` for `http`, `:443` for `https`) is normalised away by
+  the URL parser and is not treated as a dynamic port.
+
+Everything else stays exact-match or is rejected outright:
+
+- non-loopback redirects keep exact string matching; a different port, host,
+  path, query or case on a non-loopback URI never matches;
+- a registered URI that already contains a port is not eligible for the
+  exception;
+- mismatched scheme, host, path or query, malformed URIs, userinfo, fragments,
+  dot segments, `0.0.0.0`, non-canonical loopback spellings (`127.1`,
+  `[0:0:0:0:0:0:0:1]`, integer or hex hosts) and lookalike hosts
+  (`localhost.evil.test`, `127.0.0.1.evil.test`, `localhost.`) are rejected;
+- an unregistered redirect is still rejected **before** any redirect is emitted,
+  so a rejected target is never reflected or navigated to.
+
+`http` loopback redirects are accepted in production as well, because the
+gateway never fetches the redirect target: the user agent opens it on the user's
+own machine. The client identifier and the `jwks_uri` are fetched by the gateway
+and keep the production HTTPS requirement, so the SSRF boundary is unchanged.
+
+Binding guarantees for this exception:
+
+- the authorization code is bound to the **actual** redirect URI that was used,
+  including the ephemeral port, not to the portless registered value;
+- `POST …/oauth/token` must present that exact actual URI as `redirect_uri`;
+  the registered portless value and any other port are rejected with
+  `invalid_grant`, and the failed attempts do not consume the code;
+- the consent page displays the exact URI (with the port) and keeps the loopback
+  warning, so the user sees which local port will receive the code;
+- nothing else widens: the grant is still `authorization_code` + PKCE `S256`, the
+  scope is still exactly `control.read`, the role is still `viewer`, and the
+  principal and workspace still come from the KCPG session.
+
+Compatibility caveats:
+
+- only the three canonical loopback host spellings above are recognised; a client
+  that registers or requests a different spelling of loopback is rejected;
+- the client must use the same host spelling in its CIMD document and in the
+  authorization request (`localhost` in one and `127.0.0.1` in the other does not
+  match);
+- a client that registers a fixed loopback port keeps exact matching only, so it
+  must request that exact port.
 
 ## Consent binding
 
@@ -304,6 +376,11 @@ message. This layer never returns them, and nothing in the flow requires them.
   creates two independent families.
 - The Director MCP backend adapter still has its own single-instance
   constraints, unchanged by this layer.
+- A loopback redirect delivers the code to whatever local process holds the
+  selected port, which is inherent to RFC 8252 §7.3 and cannot be verified by the
+  gateway. PKCE, a five-minute single-use code and the consent page that shows
+  the exact host, port and path bound the exposure; the client, not the gateway,
+  is responsible for its local listener.
 
 ## Verification
 
@@ -312,6 +389,8 @@ node --test tests/services/oauth-store.test.js
 node --test tests/contracts/kdo-director-oauth-metadata.test.js
 node --test tests/security/kdo-director-oauth-client-metadata.test.js
 node --test tests/security/kdo-director-oauth-flow.test.js
+node --test tests/contracts/kdo-director-oauth-loopback-redirect.test.js
+node --test tests/security/kdo-director-oauth-loopback-flow.test.js
 npm run test:contracts
 npm run lint
 npm run typecheck
@@ -330,6 +409,13 @@ Coverage, by requirement:
   (and no code-burn), code single use, code/client mismatch, redirect mismatch,
   unregistered redirect (no redirect emitted), resource mismatch, scope mismatch,
   missing state, `plain` PKCE, `iss` on responses.
+- **Desktop loopback (RFC 8252 §7.3):** dynamic port accepted for
+  `127.0.0.1`, `localhost` and `[::1]`; rejected for a wrong scheme, host, path,
+  query, fragment, userinfo, zero/default/out-of-range port, non-canonical
+  loopback spellings and lookalike hosts; non-loopback redirects stay exact and
+  never accept an arbitrary port; the code is bound to the actual URI and the
+  token request must repeat it exactly; a loopback redirect is registrable in
+  production while every other URL keeps HTTPS.
 - **Consent:** exact workspace, principal and tool list shown; CSRF mismatch,
   missing/wrong origin, session/workspace change and machine principal rejected;
   deny path.

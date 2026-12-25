@@ -119,6 +119,46 @@ test('CIMD document validation enforces the specification rules', () => {
   }
 });
 
+test('desktop loopback redirects stay registrable in production while every other URL keeps HTTPS', () => {
+  const config = require('../../src/config');
+  const original = config.nodeEnv;
+  config.nodeEnv = 'production';
+  try {
+    const loopback = metadata.normalizeClientDocument(
+      clientDocument({ redirect_uris: ['http://127.0.0.1/callback/abc123', 'http://[::1]/callback/abc123'] }),
+      CLIENT_ID
+    );
+    assert.deepEqual(loopback.redirect_uris, ['http://127.0.0.1/callback/abc123', 'http://[::1]/callback/abc123']);
+
+    for (const redirectUris of [
+      ['http://client.example.test/cb'],
+      ['http://localhost.evil.test/cb'],
+      ['http://0.0.0.0/cb'],
+      ['http://127.0.0.1/callback#frag'],
+      ['http://127.0.0.1/callback?x=1'],
+      ['http://user:pass@127.0.0.1/callback'],
+    ]) {
+      assert.throws(
+        () => metadata.normalizeClientDocument(clientDocument({ redirect_uris: redirectUris }), CLIENT_ID),
+        (err) => err instanceof metadata.ClientMetadataError && err.code === 'client_document_redirect_uri_invalid',
+        redirectUris[0]
+      );
+    }
+
+    // The client identifier and the JWKS URI are fetched by this gateway, so
+    // they keep the production HTTPS requirement.
+    assert.throws(
+      () => metadata.normalizeClientDocument(
+        clientDocument({ redirect_uris: ['https://client.example.test/cb'], jwks_uri: 'http://127.0.0.1/jwks.json' }),
+        CLIENT_ID
+      ),
+      (err) => err instanceof metadata.ClientMetadataError && err.code === 'client_document_jwks_uri_invalid'
+    );
+  } finally {
+    config.nodeEnv = original;
+  }
+});
+
 test('a client host outside the operator allowlist is refused before any DNS lookup', async () => {
   await assert.rejects(
     () => metadata.fetchClientDocument('https://evil.example.test/client.json'),
