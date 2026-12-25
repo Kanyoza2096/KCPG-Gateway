@@ -1,0 +1,399 @@
+# KDO Director MCP Gateway Bridge
+
+Status: implemented source on this branch, disabled by default, not deployed, not
+activated, and not connected to ChatGPT.
+
+This document describes the read-only KCPG transport for the merged KDO Director
+MCP backend adapter. It is deliberately separate from the KDO System Testing MCP
+bridge (`docs/KDO_SYSTEM_TESTING_MCP_GATEWAY.md`): different upstream, different
+identity envelope, different tool surface. No System Testing tool, header or
+secret is reused.
+
+| Layer | State |
+|---|---|
+| Backend `POST /director/mcp` adapter | Merged upstream (backend PR #940, `b72a13e2`) and gated by `KDO_DIRECTOR_MCP_ENABLED`, default off. |
+| This KCPG route (source) | Implemented on this branch. |
+| Gateway feature flag `KDO_DIRECTOR_MCP_ENABLED` | Default **off**. A disabled bridge returns `503 KDO_DIRECTOR_MCP_NOT_ACTIVATED`. |
+| Gateway environment configuration | **Not done.** No Render env change, no secret provisioned. |
+| Deployment of this branch | **Not done.** |
+| Activation (both flags on, secrets provisioned) | **Not done.** |
+| External ChatGPT connection | **Not possible today.** See [External client compatibility](#external-client-compatibility). |
+
+Source implementation, deployment, activation and external client connectivity
+are four separate states. Only the first exists after this change.
+
+## Endpoint
+
+```text
+POST https://<gateway-host>/api/v1/director/mcp
+```
+
+The gateway forwards exactly one JSON-RPC 2.0 object to the backend transport:
+
+```text
+POST <PYTHON_CORE_BASE_URL>/director/mcp
+```
+
+The gateway is not a generic MCP proxy and not a Director proxy. It owns the
+backend transport bearer token and the signed identity envelope, and it exposes
+no Director route other than the five read projections.
+
+## Authentication and authority
+
+The route reuses the established KCPG middleware and conventions:
+
+- `requireAuth` verifies a KCPG Bearer JWT (or the gateway session cookie).
+- `requireWorkspace` resolves the active, server-authorized workspace.
+- The principal must have at least the `viewer` workspace role and the
+  `control.read` scope. Machine/species identities are not workspace viewers.
+- The actor is the server-verified KCPG `sub`; the workspace is the
+  server-verified active workspace. Neither is read from a header, query string
+  or JSON-RPC body.
+- The `platform` workspace is rejected.
+- The gateway forces the backend workspace role to `viewer` for every call. An
+  `operator`, `admin` or `owner` session gains no additional Director MCP
+  authority.
+- Caller-supplied `X-KCPG-*`, `X-KDO-*`, `X-Director-*`, `X-User-*`,
+  `X-Tenant-*`, `X-Workspace-Id`, `X-Api-Key` and `X-Command-Id` headers are
+  rejected with HTTP 403. Query parameters and top-level/`params` identity
+  fields (`workspace_id`, `tenant_id`, `actor_id`, `role`, `scopes`, ...) are
+  rejected with HTTP 400.
+
+## Trusted tenant resolution
+
+The gateway has no trusted tenant claim in the KCPG session, so tenant is
+resolved only from operator-owned gateway configuration:
+
+```text
+KDO_DIRECTOR_MCP_WORKSPACES={"<workspace-id>":"<tenant-id>",...}
+```
+
+- Tenant is never inferred from request data.
+- A workspace without an exact own-property entry fails closed with HTTP 503
+  `KDO_DIRECTOR_MCP_TENANT_NOT_CONFIGURED` (inherited object properties such as
+  `toString` are never treated as mappings).
+- The `platform` workspace cannot be mapped.
+- The backend resolves the tenant from its own `KDO_DIRECTOR_MCP_WORKSPACES`
+  allowlist. The two maps must list the same workspace→tenant pairs; the
+  gateway map is an independent fail-closed gate, not the authority.
+
+## Signed identity envelope
+
+Every forwarded request carries the backend's exact KCPG context envelope:
+
+```http
+Authorization: Bearer <KDO_DIRECTOR_MCP_TOKEN>
+X-KCPG-Context-Timestamp: <milliseconds since epoch>
+X-KCPG-Context-Request-Id: <fresh server-generated UUID>
+X-KCPG-Context-Workspace-Id: <server-verified workspace>
+X-KCPG-Context-Actor-Id: <server-verified KCPG sub>
+X-KCPG-Context-Actor-Role: viewer
+X-KCPG-Context-Signature: <lowercase hex HMAC-SHA256>
+```
+
+The signature covers the backend canonical string exactly:
+
+```text
+timestamp|request_id|workspace_id|actor_id|actor_role
+```
+
+- The HMAC key is the existing `KCPG_CONTEXT_SIGNING_SECRET` (at least 32
+  bytes) that the backend already verifies for signed Director actor context.
+  This bridge introduces **no new signing key**.
+- `X-KCPG-Context-Platform-Role` is never sent, so the backend verifies the
+  five-field form. A platform super-admin does not gain cross-workspace access.
+- `X-KCPG-Context-Workload-Htu` is never sent; the backend refuses a workload
+  dispatch target on this read-only surface.
+- The bearer token and signing secret are held only by the gateway and backend
+  trusted environments. They are never returned to a client, logged or echoed
+  in an error. No client header is copied to the backend request.
+- The envelope `request_id` is generated by the gateway for every call. A
+  client-supplied JSON-RPC `id` is preserved inside the body only.
+
+## Method and tool allowlist
+
+Allowed JSON-RPC methods:
+
+- `initialize`
+- `ping`
+- `tools/list`
+- `tools/call`
+- `notifications/*` (forwarded, answered with HTTP 202 and no body)
+
+Any other method is rejected at the gateway with JSON-RPC `-32601` before
+forwarding. Batch requests are rejected with `-32600`; malformed JSON returns
+HTTP 400 with `-32700`; oversized requests return HTTP 413 with `-32600`.
+
+Allowed tools — the five read-only Director projections:
+
+| Tool | Backend source route |
+|---|---|
+| `director_list_missions` | `GET /director/missions` |
+| `director_mission_health` | `GET /director/missions/{mission_id}/health` |
+| `director_task_status` | `GET /director/missions/{mission_id}/orchestration/tasks/{task_id}/evidence` |
+| `director_task_evidence` | `GET /director/missions/{mission_id}/orchestration/tasks/{task_id}/evidence` |
+| `director_list_proposals` | `GET /director/scheduled-mission-proposals` |
+
+`tools/call` is inspected at the gateway: any unlisted tool is rejected with
+JSON-RPC `-32601 tool_not_allowed` before forwarding, including every mutation,
+dispatch, admission, approval, execution, publishing, deployment and recovery
+name and every global/platform diagnostic. `tools/list` responses are filtered
+to the same five tools, so a remote agent never sees a tool it cannot call.
+Prompt text or client-side filtering is never trusted.
+
+No authority is expanded anywhere on this path: the gateway adds no tool, no
+scope, no role, no header and no query parameter to the backend request.
+
+## Limits and failure behavior
+
+- Request body: `KDO_DIRECTOR_MCP_MAX_REQUEST_BYTES` (default 65,536; maximum
+  131,072, always below the backend's 256,000-byte cap). Declared
+  `Content-Length` is checked before parsing and the re-serialized body is
+  checked afterwards.
+- Response body: `KDO_DIRECTOR_MCP_MAX_RESPONSE_BYTES` (default 262,144).
+- Upstream timeout: `KDO_DIRECTOR_MCP_UPSTREAM_TIMEOUT_MS` (default 15,000,
+  above the backend's own 10 s per-call timeout so the backend decides first).
+- Rate limit: `KDO_DIRECTOR_MCP_RATE_LIMIT_MAX` per
+  `KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS` (default 60 per minute), keyed by
+  authenticated actor and workspace.
+- The rate limiter requires the shared Redis store and **fails closed**: an
+  unready or erroring store returns `503
+  KDO_DIRECTOR_MCP_RATE_LIMITER_UNAVAILABLE`. There is no process-local
+  fallback.
+- No redirects are followed (`maxRedirects: 0`), compression is not accepted
+  and only `application/json` responses are treated as contract-valid.
+- Responses are `Cache-Control: no-store` and carry
+  `X-KCPG-Director-MCP-Bridge: director-read-only-v1`.
+
+Status mapping:
+
+| Upstream | Gateway response |
+|---|---|
+| `200` JSON-RPC | `200`, payload preserved (`tools/list` filtered) |
+| `202` (notification) | `202` empty |
+| `400` parse error | `400`, JSON-RPC payload preserved |
+| `401` / `403` | `502 KDO_DIRECTOR_MCP_UPSTREAM_AUTH_FAILED` |
+| `404` (backend flag off) | `503 KDO_DIRECTOR_MCP_BACKEND_UNAVAILABLE` |
+| `413` | `413 -32600 request_too_large` |
+| `429` | `429 KDO_DIRECTOR_MCP_UPSTREAM_RATE_LIMITED` + `Retry-After` |
+| `5xx` | `502 KDO_DIRECTOR_MCP_UPSTREAM_ERROR` |
+| non-JSON / oversized body | `502 KDO_DIRECTOR_MCP_UPSTREAM_SCHEMA_INVALID` / `..._TOO_LARGE` |
+| timeout / reset | `504 KDO_DIRECTOR_MCP_UPSTREAM_TIMEOUT` |
+
+Error bodies contain a stable code and a fixed message only. They never contain
+the upstream URL, request headers, tokens, the signing secret or an upstream
+response body. The gateway logs the request id, JSON-RPC method name, tool name
+and mapped reason code — never credentials, headers or bodies.
+
+## Replay protection and single-instance constraints
+
+This is stated explicitly because the bridge does not provide distributed
+replay protection:
+
+- The gateway generates a fresh, server-side envelope `request_id` for every
+  forwarded call. The backend rejects a replayed `(actor, request_id)` pair, so
+  a client retry can never collide and the backend replay store is not used as
+  a client-level replay defense.
+- The gateway has **no client-level replay store**. A captured client request
+  replayed with a valid KCPG session is admitted (it is read-only, and each call
+  consumes the fail-closed shared rate-limit budget). Adding a shared replay
+  store is a separate change and is not claimed here.
+- The backend adapter's replay rejection and per-actor rate window are
+  **process-local** and single-instance only; it fails closed when it detects
+  more than one worker. Keep the Director MCP backend on exactly one instance.
+- The gateway's Redis rate limiter is shared and fail-closed but is **not** a
+  nonce replay store. Do not describe it as distributed replay protection.
+
+## Configuration
+
+Gateway variables (names only; values are never committed):
+
+| Name | Required | Purpose |
+|---|---|---|
+| `KDO_DIRECTOR_MCP_ENABLED` | yes (default `false`) | Explicit activation flag. |
+| `KDO_DIRECTOR_MCP_TOKEN` | when enabled | Backend transport bearer token, at least 32 characters. Must equal the backend value. |
+| `KDO_DIRECTOR_MCP_WORKSPACES` | when enabled | JSON `{"workspace_id":"tenant_id"}` allowlist. Must match the backend map. |
+| `KCPG_CONTEXT_SIGNING_SECRET` | when enabled | Existing shared signed-context secret, at least 32 bytes. Must equal the backend value. |
+| `KDO_DIRECTOR_MCP_UPSTREAM_TIMEOUT_MS` | no | Backend timeout (default 15000). |
+| `KDO_DIRECTOR_MCP_MAX_REQUEST_BYTES` | no | Request bound (default 65536, max 131072). |
+| `KDO_DIRECTOR_MCP_MAX_RESPONSE_BYTES` | no | Response bound (default 262144). |
+| `KDO_DIRECTOR_MCP_RATE_LIMIT_MAX` | no | Per actor/workspace limit (default 60). |
+| `KDO_DIRECTOR_MCP_RATE_LIMIT_WINDOW_MS` | no | Rate-limit window (default 60000). |
+
+When `KDO_DIRECTOR_MCP_ENABLED=true` and the token, signing secret or workspace
+map is missing or invalid, the bridge reports `503
+KDO_DIRECTOR_MCP_NOT_CONFIGURED` and logs the failing variable **names** only.
+When the flag is off, the route is indistinguishable from a disabled feature
+(`503 KDO_DIRECTOR_MCP_NOT_ACTIVATED`).
+
+Backend prerequisites (owned by the backend repo, not changed here):
+
+| Name | Purpose |
+|---|---|
+| `KDO_DIRECTOR_MCP_ENABLED` | Backend flag. Off returns `404`. |
+| `KDO_DIRECTOR_MCP_TOKEN` | Verifies the gateway transport bearer. |
+| `KDO_DIRECTOR_MCP_WORKSPACES` | Backend workspace→tenant allowlist. |
+| `KCPG_CONTEXT_SIGNING_SECRET` | Verifies the signed envelope. |
+| `KDO_DIRECTOR_MISSION_RUNTIME_ENABLED` | Required for the mission tools to have a runtime. |
+
+Current deployment state (names inspected only; no value was read or changed):
+
+- Neither the gateway Render service nor the backend has
+  `KDO_DIRECTOR_MCP_TOKEN` provisioned for this bridge.
+- Neither service has `KDO_DIRECTOR_MCP_WORKSPACES` / a gateway workspace map.
+- `KCPG_CONTEXT_SIGNING_SECRET` already exists on both sides for signed
+  Director actor context and is reused, not rotated, by this change.
+
+## Rollback
+
+The change is additive and flag-gated. Rollback options, in order of least
+impact:
+
+1. Leave `KDO_DIRECTOR_MCP_ENABLED` unset or `false` on the gateway (default).
+   The route then always returns `503 KDO_DIRECTOR_MCP_NOT_ACTIVATED`.
+2. Turn the backend flag off. The backend returns `404` and the gateway maps it
+   to `503 KDO_DIRECTOR_MCP_BACKEND_UNAVAILABLE`.
+3. Revert the gateway commit. No migration, schema, stored record or Director
+   authority depends on it.
+
+No production environment variable, Render setting, deployment file, migration
+or System Testing MCP behavior is changed by this work.
+
+## Trust boundaries
+
+```text
+MCP client ──(KCPG session: Bearer JWT or gateway cookie)──▶ KCPG bridge
+KCPG bridge ──(Bearer KDO_DIRECTOR_MCP_TOKEN + HMAC envelope)──▶ backend /director/mcp
+backend adapter ──(workspace-scoped store/runtime reads)──▶ Director data
+```
+
+- The client never sees the backend token or the signing secret.
+- The client cannot choose actor, workspace, tenant, role or scope.
+- The backend never trusts the client: it re-verifies the bearer, the envelope
+  signature, the timestamp window, the replay key and its own workspace
+  allowlist, then binds the tenant from that allowlist.
+- The gateway does not interpret or transform Director results; it only filters
+  `tools/list` and enforces the size cap.
+
+## External client compatibility
+
+### What works today
+
+A trusted MCP client can call the route if it can set:
+
+```http
+Authorization: Bearer <KCPG JWT>
+Content-Type: application/json
+```
+
+The JWT must be issued by KCPG's configured issuer with audience `kcpg`, a
+`workspace_id` claim, a `viewer` (or higher) workspace role, and the
+`control.read` scope. Server-to-server clients send no `Origin` header;
+browser-based clients must use an allowed KCPG origin. This is the same client
+model the System Testing MCP bridge already supports.
+
+### ChatGPT hosted connector: current blocker
+
+The official OpenAI MCP documentation
+(<https://platform.openai.com/docs/mcp>) states that a custom remote MCP server
+is connected through the ChatGPT connector/plugin UI, and that for a protected
+server the supported account-linking path is OAuth: *"We recommend using OAuth
+with Client ID Metadata Documents for client registration … ChatGPT supports
+CIMD with public-client token exchange (`none`) or signed client assertion token
+exchange (`private_key_jwt`). Dynamic client registration remains supported when
+configured."* The MCP authorization specification that ChatGPT follows requires
+an OAuth 2.1 authorization server plus Protected Resource Metadata
+(RFC 9728) and authorization-server metadata (RFC 8414), with CIMD (or DCR) for
+client registration.
+
+KCPG does not implement any of that. Inspected and confirmed absent in this
+repository:
+
+- no OAuth 2.1 authorization server (no `/authorize`, `/token`, PKCE code
+  exchange, consent or refresh flow);
+- no Protected Resource Metadata or authorization-server metadata endpoint
+  (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`);
+- no Client ID Metadata Document support and no dynamic client registration;
+- no ChatGPT-side callback/redirect URI handling or account-linking session;
+- no per-client credential exchange that would map a ChatGPT account to a KCPG
+  principal and workspace.
+
+Consequently:
+
+- ChatGPT cannot complete its connector account-linking flow against KCPG, so
+  there is no ChatGPT connectivity for this route, and this change does not
+  claim any.
+- A static KCPG bearer JWT is **not** a substitute: the ChatGPT connector UI
+  does not offer a place to paste a KCPG service or user token for a protected
+  server, and embedding one would hand a long-lived KCPG credential to a third
+  party. That is explicitly out of scope and must not be done.
+- No OAuth flow, token exchange or client registration was invented here.
+
+### Smallest safe next implementation
+
+To make ChatGPT connectivity possible later, without weakening this bridge:
+
+1. Add a dedicated KCPG OAuth 2.1 authorization server for MCP: authorization
+   code + PKCE (S256), a consent screen that binds the KCPG principal to the
+   chosen workspace, short-lived access tokens and refresh tokens, and an
+   audience-restricted token that only this MCP route accepts.
+2. Publish Protected Resource Metadata for `/api/v1/director/mcp` pointing at
+   that authorization server, and support either a Client ID Metadata Document
+   or dynamic client registration so ChatGPT can register itself.
+3. Map the OAuth access token to a KCPG session whose workspace and role are
+   fixed at consent time, then reuse this route unchanged: the existing guard
+   chain, envelope signing, allowlist and rate limiter stay the only path to the
+   backend.
+4. Keep `KDO_DIRECTOR_MCP_ENABLED` off until that token path is reviewed, and
+   never expose `KDO_DIRECTOR_MCP_TOKEN` or `KCPG_CONTEXT_SIGNING_SECRET` to the
+   connector.
+
+That work is a separate, larger security change (new authorization surface,
+consent UI, token storage and revocation) and is not part of this milestone.
+
+## Verification
+
+Commands:
+
+```bash
+node --test tests/contracts/kdo-director-mcp-contract.test.js
+node --test tests/security/kdo-director-mcp-gateway.test.js
+node --test tests/security/kdo-director-mcp-unconfigured.test.js
+npm run test:contracts
+```
+
+Results on this branch (Node v24.22.3, sandbox):
+
+- `tests/contracts/kdo-director-mcp-contract.test.js` — 12 passed.
+- `tests/security/kdo-director-mcp-gateway.test.js` — 25 passed.
+- `tests/security/kdo-director-mcp-unconfigured.test.js` — 2 passed.
+- `npm run test:contracts` (full CI contract set) — 265 passed, 0 failed
+  (226 before this change, 39 added).
+- `npm run lint` and `npm run typecheck` — passed.
+- The repository-wide `node --test` run has 13 pre-existing failures (missing
+  local Python upstream / cross-file concurrency in unrelated engineering,
+  identity-exchange and gateway-route suites). The failing set is byte-identical
+  on the base commit `8def513`, so this change adds no failure.
+
+Coverage:
+
+- **Contract:** exact five-tool allowlist, exclusion of every
+  mutation/dispatch/administrative name, method allowlist, batch/wrong-version
+  rejection, `tools/list` filtering, backend canonical string and HMAC parity,
+  fresh envelope request ids, disabled-by-default config, route/mount ordering,
+  no credential logging, config and `.env.example` variable names, workspace-map
+  parser rules.
+- **Security:** unauthenticated/invalid token, missing workspace, `platform`
+  scope, machine identity, missing `control.read`, caller-supplied authority
+  headers and body/query identity, unknown tenant, inherited property names,
+  exact signed envelope and forced `viewer` role, no platform-role or workload
+  header, no client header forwarding, per-call fresh request id, five allowed
+  tools forwarded, twelve excluded tools rejected before forwarding, unknown
+  methods/batch/version rejection, notification `202`, request size cap,
+  malformed JSON, POST-only namespace and closed 404, timeout, upstream 5xx /
+  401 / 404 / 429 / 413 / non-JSON / oversized mappings, JSON-RPC error
+  passthrough, fail-closed rate limiter (exhausted and unavailable store),
+  non-cacheable responses.
+- **Unconfigured:** enabled-but-unconfigured `503` naming only variables,
+  absence of secret leakage, and independent System Testing behavior in the
+  same process.

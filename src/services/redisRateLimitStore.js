@@ -69,6 +69,10 @@ const inspectionStore = new RedisRateLimitStore('kcpg:rl:inspection:read');
 // authenticated principal and workspace. The bridge never accepts a
 // process-local fallback for this store.
 const kdoMcpStore = new RedisRateLimitStore('kcpg:rl:kdo:mcp');
+// Read-only Director MCP bridge calls use their own shared window, keyed by the
+// authenticated principal and workspace. The bridge never accepts a
+// process-local fallback for this store.
+const directorMcpStore = new RedisRateLimitStore('kcpg:rl:director:mcp');
 
 async function startRateLimitStores() {
   if (!config.isProd) return true;
@@ -77,6 +81,7 @@ async function startRateLimitStores() {
   await authStore.start();
   await inspectionStore.start();
   await kdoMcpStore.start();
+  await directorMcpStore.start();
   return true;
 }
 
@@ -87,6 +92,7 @@ async function stopRateLimitStores() {
     authStore.shutdown(),
     inspectionStore.shutdown(),
     kdoMcpStore.shutdown(),
+    directorMcpStore.shutdown(),
   ]);
 }
 
@@ -96,6 +102,7 @@ module.exports = {
   authStore,
   inspectionStore,
   kdoMcpStore,
+  directorMcpStore,
   startRateLimitStores,
   stopRateLimitStores,
 };
