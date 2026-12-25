@@ -19,30 +19,32 @@ const SMOKE_CLIENT = Object.freeze({
   version: config.version,
 });
 
-// Recognized health statuses. A tool result that yields no recognizable status
-// is a smoke failure, never a silent success.
-const HEALTH_STATUSES = Object.freeze(new Set([
-  'ok',
-  'healthy',
-  'up',
-  'pass',
-  'passing',
-  'ready',
-  'degraded',
-  'warn',
-  'warning',
-  'starting',
-  'initializing',
-  'unknown',
-  'error',
-  'failed',
-  'fail',
-  'down',
-  'unavailable',
-  'unhealthy',
-  'critical',
-  'not_ready',
-  'notready',
+// Classify recognized health statuses into an explicit state so a tool-call
+// success is never confused with a healthy backend. Step-level `ok` means the
+// call completed and returned a recognized status; `state`/`healthy` describe
+// the reported health.
+const HEALTH_STATUS_CLASSES = Object.freeze(new Map([
+  ['ok', 'healthy'],
+  ['healthy', 'healthy'],
+  ['up', 'healthy'],
+  ['pass', 'healthy'],
+  ['passing', 'healthy'],
+  ['ready', 'healthy'],
+  ['degraded', 'degraded'],
+  ['warn', 'degraded'],
+  ['warning', 'degraded'],
+  ['starting', 'degraded'],
+  ['initializing', 'degraded'],
+  ['unknown', 'degraded'],
+  ['error', 'unhealthy'],
+  ['failed', 'unhealthy'],
+  ['fail', 'unhealthy'],
+  ['down', 'unhealthy'],
+  ['unavailable', 'unhealthy'],
+  ['unhealthy', 'unhealthy'],
+  ['critical', 'unhealthy'],
+  ['not_ready', 'unhealthy'],
+  ['notready', 'unhealthy'],
 ]));
 
 // Stable, non-sensitive failure reasons. The gateway never echoes upstream
@@ -283,14 +285,41 @@ async function runHealthCall(context) {
   const classified = classifyOutcome(outcome);
   const latencyMs = Date.now() - started;
   if (!classified.ok) {
-    return { ok: false, reason: classified.reason, errorCode: classified.errorCode, latencyMs, status: null, reasonDetail: null };
+    return {
+      ok: false,
+      reason: classified.reason,
+      errorCode: classified.errorCode,
+      latencyMs,
+      status: null,
+      state: null,
+      healthy: false,
+      reasonDetail: null,
+    };
   }
   const result = classified.payload.result;
   if (!result || typeof result !== 'object') {
-    return { ok: false, reason: REASON.INVALID_RESULT, errorCode: null, latencyMs, status: null, reasonDetail: null };
+    return {
+      ok: false,
+      reason: REASON.INVALID_RESULT,
+      errorCode: null,
+      latencyMs,
+      status: null,
+      state: null,
+      healthy: false,
+      reasonDetail: null,
+    };
   }
   if (result.isError === true) {
-    return { ok: false, reason: REASON.TOOL_REPORTED_ERROR, errorCode: null, latencyMs, status: null, reasonDetail: null };
+    return {
+      ok: false,
+      reason: REASON.TOOL_REPORTED_ERROR,
+      errorCode: null,
+      latencyMs,
+      status: null,
+      state: null,
+      healthy: false,
+      reasonDetail: null,
+    };
   }
   const health = extractHealth(result);
   const observedStatus = typeof health.status === 'string'
@@ -303,25 +332,35 @@ async function runHealthCall(context) {
       errorCode: null,
       latencyMs,
       status: null,
+      state: null,
+      healthy: false,
       reasonDetail: health.reason,
     };
   }
-  if (!HEALTH_STATUSES.has(observedStatus)) {
+  const state = HEALTH_STATUS_CLASSES.get(observedStatus) || null;
+  if (!state) {
     return {
       ok: false,
       reason: REASON.HEALTH_STATUS_UNRECOGNIZED,
       errorCode: null,
       latencyMs,
       status: observedStatus,
+      state: null,
+      healthy: false,
       reasonDetail: health.reason,
     };
   }
+  // The call succeeded and the status is recognized. `ok` is transport/tool
+  // success; `healthy`/`state` carry the reported health and drive the overall
+  // smoke result.
   return {
     ok: true,
     reason: null,
     errorCode: null,
     latencyMs,
     status: observedStatus,
+    state,
+    healthy: state === 'healthy',
     reasonDetail: health.reason,
   };
 }
@@ -340,13 +379,22 @@ async function runKdoMcpSmoke({ tenantId, workspaceId, actorId, requestId }) {
   const toolsList = await runToolsList(context);
   const health = await runHealthCall(context);
 
+  const transportOk = initialize.ok && toolsList.ok && health.ok;
+  const healthy = transportOk && health.healthy === true;
+
   return {
-    ok: initialize.ok && toolsList.ok && health.ok,
+    ok: healthy,
+    transportOk,
     protocolVersion: initialize.ok ? initialize.protocolVersion : null,
     expectedProtocolVersion: MCP_PROTOCOL_VERSION,
     toolCount: toolsList.toolCount,
     tools: toolsList.tools,
-    health: { status: health.status, reason: health.reasonDetail },
+    health: {
+      status: health.status,
+      state: health.state,
+      healthy: health.healthy,
+      reason: health.reasonDetail,
+    },
     steps: { initialize, toolsList, health },
     elapsedMs: Date.now() - started,
   };

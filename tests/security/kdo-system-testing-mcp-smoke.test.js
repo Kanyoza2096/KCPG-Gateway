@@ -30,6 +30,13 @@ process.env.KDO_SYSTEM_TESTING_MCP_TENANT_MAP = JSON.stringify({
   'ws-empty-health': 'tenant-empty-health',
   'ws-no-health-tool': 'tenant-no-health-tool',
   'ws-weird-health': 'tenant-weird-health',
+  'ws-health-healthy': 'tenant-health-healthy',
+  'ws-health-degraded': 'tenant-health-degraded',
+  'ws-health-warning': 'tenant-health-warning',
+  'ws-health-unknown': 'tenant-health-unknown',
+  'ws-health-error': 'tenant-health-error',
+  'ws-health-down': 'tenant-health-down',
+  'ws-health-critical': 'tenant-health-critical',
 });
 process.env.KDO_SYSTEM_TESTING_MCP_UPSTREAM_TIMEOUT_MS = '300';
 process.env.KDO_SYSTEM_TESTING_MCP_MAX_REQUEST_BYTES = '4096';
@@ -208,6 +215,19 @@ test.before(async () => {
         });
       }
 
+      if (typeof workspaceId === 'string'
+        && workspaceId.startsWith('ws-health-')
+        && payload?.method === 'tools/call') {
+        return writeJson(res, 200, {
+          jsonrpc: '2.0',
+          id: payload.id ?? null,
+          result: {
+            structuredContent: { status: workspaceId.slice('ws-health-'.length) },
+            isError: false,
+          },
+        });
+      }
+
       if (workspaceId === 'ws-no-health-tool' && payload?.method === 'tools/list') {
         return writeJson(res, 200, {
           jsonrpc: '2.0',
@@ -325,6 +345,36 @@ function post({ auth = true, tokenOptions, headers = {}, body, path = SMOKE_PATH
   });
 }
 
+// Sends a real chunked request (no Content-Length) so the parser path for
+// non-JSON content types and streaming bodies is exercised.
+function chunkedPost({ tokenOptions, contentType = 'text/plain', chunks = [], auth = true } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port: gatewayPort,
+      method: 'POST',
+      path: SMOKE_PATH,
+      headers: {
+        'content-type': contentType,
+        'transfer-encoding': 'chunked',
+        ...(auth ? { authorization: `Bearer ${token(tokenOptions)}` } : {}),
+      },
+    }, (res) => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { raw += chunk; });
+      res.on('end', () => {
+        let json = null;
+        try { json = raw ? JSON.parse(raw) : null; } catch { json = null; }
+        resolve({ status: res.statusCode, headers: res.headers, body: json, raw });
+      });
+    });
+    req.once('error', reject);
+    for (const chunk of chunks) req.write(chunk);
+    req.end();
+  });
+}
+
 test('successful handshake exercises initialize, tools/list and the read-only health tool over the signed path', async () => {
   const res = await post();
 
@@ -336,7 +386,13 @@ test('successful handshake exercises initialize, tools/list and the read-only he
   assert.equal(res.body.expectedProtocolVersion, '2025-06-18');
   assert.deepEqual(res.body.tools, READ_ONLY_TOOLS);
   assert.equal(res.body.toolCount, READ_ONLY_TOOLS.length);
-  assert.deepEqual(res.body.health, { status: 'ok', reason: 'healthy' });
+  assert.deepEqual(res.body.health, {
+    status: 'ok',
+    state: 'healthy',
+    healthy: true,
+    reason: 'healthy',
+  });
+  assert.equal(res.body.transportOk, true);
   assert.equal(res.body.steps.initialize.ok, true);
   assert.equal(res.body.steps.toolsList.ok, true);
   assert.equal(res.body.steps.health.ok, true);
@@ -453,7 +509,7 @@ test('an upstream auth rejection is reported as a sanitized failure without leak
   assert.equal(res.body.steps.toolsList.reason, 'upstream_auth_rejected');
   assert.equal(res.body.steps.health.reason, 'upstream_auth_rejected');
   assert.equal(res.body.tools.length, 0);
-  assert.deepEqual(res.body.health, { status: null, reason: null });
+  assert.deepEqual(res.body.health, { status: null, state: null, healthy: false, reason: null });
 
   assert.equal(res.raw.includes(MCP_TOKEN), false);
   assert.equal(res.raw.includes(MCP_SECRET), false);
@@ -528,7 +584,7 @@ test('a free-form or connection-shaped health reason is dropped instead of echoe
 
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
-  assert.deepEqual(res.body.health, { status: 'ok', reason: null });
+  assert.deepEqual(res.body.health, { status: 'ok', state: 'healthy', healthy: true, reason: null });
   assert.equal(res.raw.includes('postgres://'), false);
   assert.equal(res.raw.includes('leaked-secret'), false);
 });
@@ -564,6 +620,82 @@ test('any supplied request body is rejected while a bodyless request is preserve
   assert.equal(upstreamRequests.length, 3);
 });
 
+test('chunked requests without Content-Length are rejected', async () => {
+  const text = await chunkedPost({ contentType: 'text/plain', chunks: ['hello'] });
+  assert.equal(text.status, 400);
+  assert.equal(text.body.error.code, 'KDO_MCP_SMOKE_BODY_NOT_ACCEPTED');
+  assert.equal(upstreamRequests.length, 0);
+
+  const json = await chunkedPost({ contentType: 'application/json', chunks: ['[1]'] });
+  assert.equal(json.status, 400);
+  assert.equal(json.body.error.code, 'KDO_MCP_SMOKE_BODY_NOT_ACCEPTED');
+  assert.equal(upstreamRequests.length, 0);
+
+  // Any Transfer-Encoding is rejected, including an empty chunked stream.
+  const empty = await chunkedPost({ contentType: 'text/plain', chunks: [] });
+  assert.equal(empty.status, 400);
+  assert.equal(empty.body.error.code, 'KDO_MCP_SMOKE_BODY_NOT_ACCEPTED');
+  assert.equal(upstreamRequests.length, 0);
+
+  // A genuinely bodyless request (no Transfer-Encoding, no bytes) still works.
+  const bodyless = await post();
+  assert.equal(bodyless.status, 200);
+  assert.equal(bodyless.body.ok, true);
+  assert.equal(upstreamRequests.length, 3);
+});
+
+test('reported health state is explicit and drives the overall result', async () => {
+  const healthy = await post({ tokenOptions: { workspaceId: 'ws-health-healthy' } });
+  assert.equal(healthy.status, 200);
+  assert.equal(healthy.body.ok, true);
+  assert.equal(healthy.body.transportOk, true);
+  assert.equal(healthy.body.steps.health.ok, true);
+  assert.deepEqual(healthy.body.health, {
+    status: 'healthy',
+    state: 'healthy',
+    healthy: true,
+    reason: null,
+  });
+
+  const degraded = [
+    ['ws-health-degraded', 'degraded'],
+    ['ws-health-warning', 'warning'],
+    ['ws-health-unknown', 'unknown'],
+  ];
+  for (const [workspaceId, status] of degraded) {
+    const res = await post({ tokenOptions: { workspaceId } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, false, `${status} must not report ok`);
+    assert.equal(res.body.transportOk, true, `${status} still completes transport`);
+    assert.equal(res.body.steps.health.ok, true, `${status} is a successful tool call`);
+    assert.deepEqual(res.body.health, {
+      status,
+      state: 'degraded',
+      healthy: false,
+      reason: null,
+    });
+  }
+
+  const unhealthy = [
+    ['ws-health-error', 'error'],
+    ['ws-health-down', 'down'],
+    ['ws-health-critical', 'critical'],
+  ];
+  for (const [workspaceId, status] of unhealthy) {
+    const res = await post({ tokenOptions: { workspaceId } });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, false, `${status} must not report ok`);
+    assert.equal(res.body.transportOk, true, `${status} still completes transport`);
+    assert.equal(res.body.steps.health.ok, true, `${status} is a successful tool call`);
+    assert.deepEqual(res.body.health, {
+      status,
+      state: 'unhealthy',
+      healthy: false,
+      reason: null,
+    });
+  }
+});
+
 test('initialize requires the exact expected protocol version', async () => {
   const missing = await post({ tokenOptions: { workspaceId: 'ws-no-version' } });
   assert.equal(missing.status, 200);
@@ -591,7 +723,7 @@ test('the health call requires a recognized non-empty status to count as success
   assert.equal(empty.body.ok, false);
   assert.equal(empty.body.steps.health.ok, false);
   assert.equal(empty.body.steps.health.reason, 'health_status_missing');
-  assert.deepEqual(empty.body.health, { status: null, reason: null });
+  assert.deepEqual(empty.body.health, { status: null, state: null, healthy: false, reason: null });
   assert.equal(empty.body.steps.initialize.ok, true);
   assert.equal(empty.body.steps.toolsList.ok, true);
 
@@ -600,7 +732,7 @@ test('the health call requires a recognized non-empty status to count as success
   assert.equal(unrecognized.body.ok, false);
   assert.equal(unrecognized.body.steps.health.ok, false);
   assert.equal(unrecognized.body.steps.health.reason, 'health_status_unrecognized');
-  assert.deepEqual(unrecognized.body.health, { status: 'screaming', reason: null });
+  assert.deepEqual(unrecognized.body.health, { status: 'screaming', state: null, healthy: false, reason: null });
 });
 
 test('tools/list must advertise the read-only health tool', async () => {

@@ -80,6 +80,14 @@ const report = await response.json();
 A custom MCP or API client can call the endpoint with the same KCPG Bearer JWT.
 No ChatGPT plugin, OAuth authorization server or connector is involved.
 
+Send no request body. A bodyless POST (zero bytes, no `Transfer-Encoding`) is
+the only accepted form. The gateway rejects any supplied body: a non-zero
+`Content-Length`, any `Transfer-Encoding` (including an empty chunked stream),
+a parsed array (including `[]`), a primitive, or a non-empty object. This
+matters because `express.json()` only parses `application/json`; a chunked
+`text/plain` request has no `Content-Length` and leaves `req.body` as an empty
+object, so the guard checks the transport headers as well as the parsed body.
+
 ## What it exercises
 
 For every invocation the gateway makes exactly three bounded JSON-RPC calls
@@ -111,6 +119,31 @@ with `health_status_missing`; an unknown status fails with
 `health_status_unrecognized`. A smoke run can never report `ok: true` while any
 step is unresolved.
 
+### Meaning of `ok`
+
+The endpoint separates transport/tool-call success from reported health:
+
+- Step-level `steps.health.ok` means the call completed and returned a
+  recognized status. It does **not** mean the backend is healthy.
+- `health.state` classifies the reported status:
+  `healthy`, `degraded` or `unhealthy`.
+- `health.healthy` is `true` only for a `healthy` state.
+- `transportOk` is `true` when all three calls complete and the health status is
+  recognized.
+- Top-level `ok` is `true` only when `transportOk` is `true` **and**
+  `health.state` is `healthy`. A degraded, warning or unhealthy backend reports
+  `ok: false` even though the call itself succeeded.
+
+Status classification:
+
+| Reported status | `health.state` | `steps.health.ok` | top-level `ok` |
+|---|---|---|---|
+| `ok`, `healthy`, `up`, `pass`, `passing`, `ready` | `healthy` | true | true |
+| `degraded`, `warn`, `warning`, `starting`, `initializing`, `unknown` | `degraded` | true | false |
+| `error`, `failed`, `fail`, `down`, `unavailable`, `unhealthy`, `critical`, `not_ready`, `notready` | `unhealthy` | true | false |
+| missing status | `null` | false | false |
+| unrecognized status | `null` | false | false |
+
 ## Sanitized response
 
 The response is HTTP `200` once authority, configuration, tenant and rate-limit
@@ -120,6 +153,7 @@ error:
 ```json
 {
   "ok": true,
+  "transportOk": true,
   "readOnly": true,
   "workspaceId": "ws-a",
   "protocolVersion": "2025-06-18",
@@ -130,21 +164,29 @@ error:
     "kdo_testing_diagnostics",
     "kdo_testing_health"
   ],
-  "health": { "status": "ok", "reason": "healthy" },
+  "health": { "status": "ok", "state": "healthy", "healthy": true, "reason": "healthy" },
   "steps": {
     "initialize": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 21, "protocolVersion": "2025-06-18", "expectedProtocolVersion": "2025-06-18" },
     "toolsList": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 14, "toolCount": 12, "tools": ["..."], "excludedFiltered": 5 },
-    "health": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 17, "status": "ok", "reasonDetail": "healthy" }
+    "health": { "ok": true, "reason": null, "errorCode": null, "latencyMs": 17, "status": "ok", "state": "healthy", "healthy": true, "reasonDetail": "healthy" }
   },
   "elapsedMs": 52,
   "requestId": "b1c2..."
 }
 ```
 
+A successful call that reports a degraded or unhealthy backend returns HTTP
+`200` with `ok: false`, `transportOk: true` and the reported
+`health.state`, for example:
+
+```json
+{ "ok": false, "transportOk": true, "health": { "status": "degraded", "state": "degraded", "healthy": false, "reason": null } }
+```
+
 The response never contains the bearer token, HMAC secret, signature, nonce,
 raw upstream headers, upstream URLs, upstream bodies or arbitrary tool payloads.
 Only sanitized scalar values are projected: protocol version, allowlisted tool
-names, health status and reason, per-step success and stable reason codes.
+names, health status/state and reason, per-step success and stable reason codes.
 
 ## Failure behavior
 
@@ -211,9 +253,10 @@ node --test tests/contracts/kdo-system-testing-mcp-contract.test.js
 
 The tests cover a successful handshake over the signed path, missing
 authentication, missing workspace, missing tenant mapping, caller-supplied
-identity rejection, any supplied request body (arrays, primitives, objects and
-text), invalid upstream authentication, backend timeout, JSON-RPC errors,
-non-JSON responses, a missing or mismatched protocol version, a missing health
-tool advertisement, a missing or unrecognized health status, fail-closed rate
-limiting, POST-only handling, fresh nonces, allowlist filtering and absence of
-secret leakage.
+identity rejection, any supplied request body (arrays, primitives, objects,
+text, chunked requests without Content-Length), invalid upstream
+authentication, backend timeout, JSON-RPC errors, non-JSON responses, a missing
+or mismatched protocol version, a missing health tool advertisement, a missing
+or unrecognized health status, each health status class (healthy, degraded,
+unhealthy), fail-closed rate limiting, POST-only handling, fresh nonces,
+allowlist filtering and absence of secret leakage.

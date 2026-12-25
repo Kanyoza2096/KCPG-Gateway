@@ -40,6 +40,11 @@ function hasSuppliedBody(req) {
   const declared = Number(req.headers['content-length']);
   if (Number.isFinite(declared) && declared > 0) return true;
 
+  // A chunked request has no Content-Length and, for non-JSON content types,
+  // express.json() leaves req.body as an empty object. Any Transfer-Encoding is
+  // therefore treated as a supplied body: this endpoint accepts no bytes.
+  if (req.headers['transfer-encoding'] !== undefined) return true;
+
   const body = req.body;
   if (body === undefined || body === null) return false;
   // Any parsed array (including []), primitive or non-empty object is a
@@ -107,17 +112,20 @@ router.post('/', async (req, res) => {
     actorId,
     workspaceId,
     ok: report.ok,
+    transportOk: report.transportOk,
     protocolVersion: report.protocolVersion,
     toolCount: report.toolCount,
     initializeOk: report.steps.initialize.ok,
     toolsListOk: report.steps.toolsList.ok,
     healthOk: report.steps.health.ok,
     healthStatus: report.health.status,
+    healthState: report.health.state,
     elapsedMs: report.elapsedMs,
   });
 
   return res.status(200).json({
     ok: report.ok,
+    transportOk: report.transportOk,
     readOnly: true,
     workspaceId,
     protocolVersion: report.protocolVersion,
