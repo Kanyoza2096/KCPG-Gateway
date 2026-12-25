@@ -179,10 +179,7 @@ function renderConsent(res, record, handle) {
     ? `${escapeHtml(record.client_name)} <span class="note">(${escapeHtml(record.client_host)})</span>`
     : escapeHtml(record.client_host);
   const tools = DIRECTOR_READ_TOOLS.map((tool) => `<li><code>${escapeHtml(tool)}</code></li>`).join('');
-  const redirectHost = (() => {
-    try { return new URL(record.redirect_uri).host; } catch { return record.redirect_uri; }
-  })();
-  const loopbackWarning = contract.LOOPBACK_HOSTS.includes(String(redirectHost).split(':')[0])
+  const loopbackWarning = contract.isLoopbackRedirectUri(record.redirect_uri)
     ? '<p class="note">Warning: this client returns the authorization code to a loopback address, which any local process could claim.</p>'
     : '';
 
@@ -290,10 +287,11 @@ router.get('/authorize', rateLimited('authorize'), async (req, res) => {
     if (!redirectUri) throw new oauth.OAuthRequestError('invalid_request', 'redirect_uri_required', { status: 400 });
 
     // The redirect target is only trusted after the client document was fetched
-    // and the URI matched a registered value exactly.
+    // and the URI matched a registered value (exactly, or by the RFC 8252
+    // loopback port exception). The target is always the requested URI, so the
+    // code is delivered to the port that was actually used.
     const client = await oauth.resolveClient(clientId);
-    oauth.assertRedirectUriRegistered(client, redirectUri);
-    redirectTarget = redirectUri;
+    redirectTarget = oauth.assertRedirectUriRegistered(client, redirectUri);
 
     oauth.assertPkceChallenge(codeChallenge, codeChallengeMethod);
     oauth.assertState(state);

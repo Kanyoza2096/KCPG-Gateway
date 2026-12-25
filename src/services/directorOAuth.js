@@ -197,9 +197,19 @@ async function authenticateClient({ client, assertion, tokenEndpointUrl }) {
   throw new OAuthRequestError('invalid_client', 'client_authentication_required', { status: 401 });
 }
 
+/**
+ * A redirect target is trusted only after it matched a registered value. Exact
+ * string equality is the rule; the only exception is the RFC 8252 §7.3 desktop
+ * loopback redirect, where the client registers the URI without a port and binds
+ * an ephemeral port at authorization time (see
+ * `contract.loopbackRedirectMatches`). The caller keeps using the requested URI
+ * itself as the redirect target, so the code is bound to the port that was
+ * actually used and the token request must repeat it exactly.
+ */
 function assertRedirectUriRegistered(client, redirectUri) {
-  const ok = client.redirect_uris.some((candidate) => contract.timingSafeEqualStrings(candidate, redirectUri));
-  if (!ok) throw new OAuthRequestError('invalid_request', 'redirect_uri_not_registered', { status: 400 });
+  const matched = contract.findRegisteredRedirectUri(client.redirect_uris, redirectUri);
+  if (!matched) throw new OAuthRequestError('invalid_request', 'redirect_uri_not_registered', { status: 400 });
+  return redirectUri;
 }
 
 function assertResourceBinding(resource) {

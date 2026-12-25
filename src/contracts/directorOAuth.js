@@ -40,6 +40,8 @@ const SAFE_STATE = /^[\x20-\x7E]{1,512}$/;
 const SAFE_CLIENT_NAME = /^[\x20-\x7E]{1,200}$/;
 const SAFE_HOST = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 
+// The only loopback host spellings this authorization server understands. The
+// IPv6 form keeps the brackets the WHATWG URL parser produces for `hostname`.
 const LOOPBACK_HOSTS = Object.freeze(['127.0.0.1', '[::1]', 'localhost']);
 
 const OAUTH_ERRORS = Object.freeze({
@@ -152,6 +154,12 @@ function validateClientId(clientId, { allowHttpLoopback = false } = {}) {
  * Redirect URIs follow the same shape rules as OAuth 2.1 / MCP require: exact
  * string matching later, HTTPS in production, and unencrypted loopback only for
  * local development. Fragments and userinfo are never accepted.
+ *
+ * `allowHttpLoopback` is independent of the environment: the CIMD layer always
+ * enables it for redirect targets (see `parseLoopbackRedirect`) because RFC 8252
+ * §7.3 native clients return the code to an `http://127.0.0.1` listener that
+ * cannot hold a certificate. It stays off for client identifiers and JWKS URIs,
+ * which the gateway itself fetches.
  */
 function validateRedirectUri(redirectUri, { allowHttpLoopback = false } = {}) {
   const value = String(redirectUri || '').trim();
@@ -159,6 +167,113 @@ function validateRedirectUri(redirectUri, { allowHttpLoopback = false } = {}) {
   const secured = parseSecureUrl(value, { allowHttpLoopback });
   if (!secured.url) return { ok: false, reason: secured.reason, parsed: secured.parsed };
   return { ok: true, reason: null, parsed: secured.parsed };
+}
+
+function isLoopbackHost(hostname) {
+  return LOOPBACK_HOSTS.includes(String(hostname || '').toLowerCase());
+}
+
+/** True when the URI is a loopback redirect target this server may match. */
+function isLoopbackRedirectUri(redirectUri) {
+  try {
+    return isLoopbackHost(new URL(String(redirectUri)).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Raw `host[:port]` of the authority, kept verbatim so a non-canonical spelling
+ * (`127.1`, `[0:0:0:0:0:0:0:1]`, `localhost.`) cannot ride along on the URL
+ * parser's normalisation. Userinfo is reported as `null` because every caller
+ * rejects it.
+ */
+function rawAuthorityHost(raw) {
+  const value = String(raw || '').trim();
+  const schemeEnd = value.indexOf('://');
+  if (schemeEnd < 0) return null;
+  const rest = value.slice(schemeEnd + 3);
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd < 0 ? rest : rest.slice(0, authorityEnd);
+  if (!authority || authority.includes('@')) return null;
+  if (authority.startsWith('[')) {
+    const close = authority.indexOf(']');
+    if (close < 0) return null;
+    return { host: authority.slice(0, close + 1), port: authority.slice(close + 1) };
+  }
+  const colon = authority.indexOf(':');
+  if (colon < 0) return { host: authority, port: '' };
+  return { host: authority.slice(0, colon), port: authority.slice(colon) };
+}
+
+/**
+ * Parse a redirect target that must be an absolute http(s) loopback URI with no
+ * userinfo and no fragment. Returns `null` for anything else, including loopback
+ * host spellings outside `LOOPBACK_HOSTS`.
+ */
+function parseLoopbackRedirect(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return null;
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  if (parsed.hash) return null;
+  const authority = rawAuthorityHost(value);
+  if (!authority) return null;
+  const host = authority.host.toLowerCase();
+  if (!isLoopbackHost(host)) return null;
+  if (String(parsed.hostname).toLowerCase() !== host) return null;
+  return { parsed, host, port: authority.port };
+}
+
+/**
+ * RFC 8252 §7.3 loopback redirection: a native client registers
+ * `http://127.0.0.1/callback/<id>` without a port and then binds an ephemeral
+ * port at authorization time. Only the port may differ from the registered
+ * value; scheme, loopback host, path and query must match exactly, the requested
+ * port must be explicit and non-zero, and credentials or fragments are refused.
+ */
+function loopbackRedirectMatches(registered, requested) {
+  const registeredLoopback = parseLoopbackRedirect(registered);
+  if (!registeredLoopback || registeredLoopback.port !== '') return false;
+  const requestedLoopback = parseLoopbackRedirect(requested);
+  if (!requestedLoopback) return false;
+  if (!/^:[0-9]{1,5}$/.test(requestedLoopback.port)) return false;
+  const port = Number(requestedLoopback.port.slice(1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return false;
+  // The parser drops a scheme-default port (http:80, https:443), so this also
+  // rejects those: they are not a dynamic port selection.
+  if (requestedLoopback.parsed.port !== String(port)) return false;
+  if (registeredLoopback.parsed.protocol !== requestedLoopback.parsed.protocol) return false;
+  if (registeredLoopback.host !== requestedLoopback.host) return false;
+  if (registeredLoopback.parsed.pathname !== requestedLoopback.parsed.pathname) return false;
+  if (registeredLoopback.parsed.search !== requestedLoopback.parsed.search) return false;
+  return true;
+}
+
+/**
+ * The one place that decides whether a requested redirect target was registered.
+ * Exact string equality is the rule; the RFC 8252 loopback port exception is the
+ * only other way to match, and it never applies to a non-loopback redirect.
+ */
+function redirectUriMatches(registered, requested) {
+  if (typeof registered !== 'string' || typeof requested !== 'string') return false;
+  if (timingSafeEqualStrings(registered, requested)) return true;
+  return loopbackRedirectMatches(registered, requested);
+}
+
+/** The registered URI a request matched, or `null` when nothing matched. */
+function findRegisteredRedirectUri(redirectUris, requested) {
+  if (!Array.isArray(redirectUris)) return null;
+  for (const candidate of redirectUris) {
+    if (redirectUriMatches(candidate, requested)) return candidate;
+  }
+  return null;
 }
 
 function canonicalResource(resource) {
@@ -278,6 +393,11 @@ module.exports = {
   parseSecureUrl,
   validateClientId,
   validateRedirectUri,
+  isLoopbackHost,
+  isLoopbackRedirectUri,
+  loopbackRedirectMatches,
+  redirectUriMatches,
+  findRegisteredRedirectUri,
   canonicalResource,
   resourcesMatch,
   splitScope,
