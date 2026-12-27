@@ -950,6 +950,42 @@ test('Director mission reads fail closed when the context signing secret is miss
   }
 });
 
+test('audited stale worker-wave reconciliation is forwarded through the authenticated Director proxy', async () => {
+  directorRuntimeHeaders = null;
+  directorMissionReadHeaders.clear();
+  const { server, port } = await listen(createApp());
+  try {
+    const session = await request(port, {
+      method: 'POST',
+      path: '/api/v1/auth/session',
+      headers: { origin: 'http://localhost:5173' },
+      body: { email: 'integration@example.test', password: 'valid-password' },
+    });
+    assert.equal(session.status, 200);
+    const cookie = session.headers['set-cookie'][0].split(';')[0];
+    const path = '/director/missions/mission_214f3b6890255378fad9/orchestration/worker-waves/reconcile-stale';
+    const response = await request(port, {
+      method: 'POST',
+      path,
+      headers: { cookie },
+      body: {
+        reason: 'Preserve uncertain dispatch outcome; do not retry or republish.',
+        idempotency_key: 'gateway-test-worker-wave-reconcile',
+        correlation_id: 'gateway-test-worker-wave',
+        max_waves: 5,
+      },
+    });
+    assert.equal(response.status, 200, 'the exact audited reconciliation route must bypass only the generic command-transaction gate');
+    assert.ok(directorRuntimeHeaders, 'the request must reach the Python Director backend');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-id'], 'integration-user');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-actor-role'], 'operator');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-workspace-id'], 'workspace-1');
+    assert.equal(directorRuntimeHeaders['x-kcpg-context-signature'], gatewayContextSignature(directorRuntimeHeaders));
+  } finally {
+    server.close();
+  }
+});
+
 test('Director mission orchestration mutations remain blocked by the durable command gateway', async () => {
   directorMissionReadHeaders.clear();
   const { server, port } = await listen(createApp());
