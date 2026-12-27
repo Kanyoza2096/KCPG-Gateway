@@ -75,7 +75,7 @@ function normalizeClassificationPath(path) {
   // Decode encoded separators before applying route-specific authorization so
   // an encoded slash cannot evade a mutation gate.
   const pathname = String(path || '').split('?')[0];
-  const withoutMount = pathname.replace(/^\\/director(?=\\/)/, '');
+  const withoutMount = pathname.replace(/^\/director(?=\/)/, '');
   return withoutMount.replace(/%2f/ig, '/').replace(/%5c/ig, '/');
 }
 
