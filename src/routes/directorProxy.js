@@ -68,10 +68,15 @@ function isWorkspaceMissionReadPath(path) {
 }
 
 function normalizeClassificationPath(path) {
-  // Express preserves percent-encoded separators in req.path while the Python
-  // ASGI router decodes them. Classify the decoded form so an encoded slash
-  // cannot evade a route-specific authorization or mutation gate.
-  return path.replace(/%2f/ig, '/').replace(/%5c/ig, '/');
+  // Classify a canonical path regardless of whether this helper receives the
+  // router-relative req.path or the externally mounted /director URL. Express
+  // normally strips the mount prefix from req.path, but proxies and tests may
+  // supply the original URL. Remove only the exact mount segment and query.
+  // Decode encoded separators before applying route-specific authorization so
+  // an encoded slash cannot evade a mutation gate.
+  const pathname = String(path || '').split('?')[0];
+  const withoutMount = pathname.replace(/^\\/director(?=\\/)/, '');
+  return withoutMount.replace(/%2f/ig, '/').replace(/%5c/ig, '/');
 }
 
 function classifyDirectorRoute(req) {
