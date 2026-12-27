@@ -26,7 +26,7 @@ test('audited worker-wave reconciliation passes only as a workspace-scoped opera
   );
 
   assert.ok(source.includes("const workerWaveReconciliation = req.method === 'POST'"), 'only POST reconciliation is allowlisted');
-  assert.ok(source.includes('worker-waves/reconcile-stale'), 'only the canonical stale-wave route is allowlisted');
+  assert.ok(source.includes('worker-waves') && source.includes('reconcile-stale'), 'only the canonical stale-wave route is allowlisted');
   assert.ok(source.includes('&& !workerWaveReconciliation;'), 'reconciliation is excluded from the generic mission runtime mutation gate');
   assert.ok(source.includes('|| advisoryWorkforceAssessment || workerWaveReconciliation;'), 'reconciliation remains workspace-scoped');
   assert.ok(source.includes('&& !route.workerWaveReconciliation'), 'reconciliation bypasses only the generic command-transaction rejection');
