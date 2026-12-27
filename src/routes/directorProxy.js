@@ -131,12 +131,20 @@ function classifyDirectorRoute(req) {
     || /^\/missions\/[A-Za-z0-9_-]{1,128}\/orchestration\/workforce\/preview$/.test(path)
   );
   const workspaceMissionRead = readMethod && isWorkspaceMissionReadPath(path);
-  const missionRuntimeMutation = mutating && missionRuntimePath && !advisoryWorkforceAssessment;
-  const missionScoped = workspaceMissionRead || missionRuntimeMutation || advisoryWorkforceAssessment;
+  // Audited stale worker-wave reconciliation is a narrowly scoped operator
+  // mutation. It still uses the normal human/workspace auth and Director write
+  // scope checks, but does not enter the generic durable command transaction gate.
+  const workerWaveReconciliation = req.method === 'POST'
+    && /^\/missions\/[A-Za-z0-9_-]{1,128}\/orchestration\/worker-waves\/reconcile-stale$/.test(path);
+  const missionRuntimeMutation = mutating && missionRuntimePath
+    && !advisoryWorkforceAssessment
+    && !workerWaveReconciliation;
+  const missionScoped = workspaceMissionRead || missionRuntimeMutation || advisoryWorkforceAssessment || workerWaveReconciliation;
 
   return {
     mutating,
     advisoryWorkforceAssessment,
+    workerWaveReconciliation,
     supervisorReconciliation,
     strategicPlanRevision,
     cognitionAuthority,
@@ -199,6 +207,7 @@ router.all('/*', async (req, res, next) => {
     if (
       route.mutating
       && !route.advisoryWorkforceAssessment
+      && !route.workerWaveReconciliation
       && (route.missionRuntimePath || route.governedTaskDecision)
     ) {
       return res.status(409).json({
