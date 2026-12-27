@@ -135,7 +135,7 @@ function classifyDirectorRoute(req) {
   // mutation. It still uses the normal human/workspace auth and Director write
   // scope checks, but does not enter the generic durable command transaction gate.
   const workerWaveReconciliation = req.method === 'POST'
-    && /^\\/missions\\/[A-Za-z0-9_-]{1,128}\\/orchestration\\/worker-waves\\/reconcile-stale$/.test(path);
+    && /^\/missions\/[A-Za-z0-9_-]{1,128}\/orchestration\/worker-waves\/reconcile-stale$/.test(path);
   const missionRuntimeMutation = mutating && missionRuntimePath
     && !advisoryWorkforceAssessment
     && !workerWaveReconciliation;
