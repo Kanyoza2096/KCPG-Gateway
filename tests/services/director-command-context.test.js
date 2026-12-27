@@ -318,12 +318,33 @@ it('creates strategic plans only for platform super-admins while preserving the 
     pythonClient.callPython = async (args) => { dispatched = args; return { status: 200, data: { plan_id: 'plan-test' }, headers: {} }; };
     const result = await executeCommand({
       commandId: 'director.strategic_plan.create',
-      body: { title: 'Staging swarm mission', description: 'Advisory only', source_collaboration_run_id: 'run-123' },
+      body: {
+        title: 'Staging swarm mission',
+        description: 'Advisory only',
+        source_collaboration_run_id: 'run-123',
+        intent_context: {
+          schemaVersion: 'kdo.director.intent.v1',
+          objective: 'Advisory only',
+          title: 'Staging swarm mission',
+          scope: 'repository: Kanyoza2096/AI-Automation-Platform',
+          acceptanceCriteria: ['A reviewed plan is returned.'],
+          constraints: ['Do not execute tasks.'],
+          riskFlags: ['security-sensitive'],
+          interpretation: {
+            method: 'deterministic-ui-classification',
+            modelValidated: false,
+            capabilityValidated: false,
+            missionGraphCompiled: false,
+          },
+        },
+      },
       user: { sub: 'platform-admin-1', role: 'operator', scopes: ['control.write', 'director.write', '*'], workspaceId: 'workspace-123', workspaceIds: ['workspace-123'], principalType: 'human', platformRole: 'super_admin' },
       requestId: 'request-plan-123', idempotencyKey: 'plan-idem-123',
     });
     assert.equal(result.ok, true);
     assert.equal(dispatched.body.workspace_id, 'workspace-123');
+    assert.equal(dispatched.body.intent_context.schemaVersion, 'kdo.director.intent.v1');
+    assert.deepEqual(dispatched.body.intent_context.riskFlags, ['security-sensitive']);
     assert.equal(dispatched.user.__requestWorkspaceId, 'workspace-123');
     assert.deepEqual(dispatched.gatewayContext, { actorId: 'platform-admin-1', actorRole: 'operator', workspaceId: 'workspace-123', platformRole: 'super_admin', requestId: 'request-plan-123' });
   } finally {
